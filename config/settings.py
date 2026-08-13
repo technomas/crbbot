@@ -404,3 +404,63 @@ if __name__ == "__main__":
     
     print("\n✅ All configurations validated successfully!")
     print("=" * 70)
+
+# ═══════════════════════════════════════════════════════════════════════════
+# Multi-Timeframe Configuration
+# ═══════════════════════════════════════════════════════════════════════════
+
+@dataclass
+class MTFConfig:
+    """إعدادات التحليل متعدد الأطر"""
+    
+    # الأطر الزمنية بالترتيب من الأعلى للأدنى
+    timeframes: List[str] = field(
+        default_factory=lambda: ["1d", "12h", "4h", "1h", "15m"]
+    )
+    
+    # أوزان الأطر الزمنية (مجموعها = 1.0)
+    timeframe_weights: Dict[str, float] = field(default_factory=lambda: {
+        "1d": 0.25,    # 25% - الاتجاه الكلي
+        "12h": 0.20,   # 20% - تأكيد الاتجاه
+        "4h": 0.25,    # 25% - الاتجاه الأساسي
+        "1h": 0.20,    # 20% - توقيت الدخول
+        "15m": 0.10,   # 10% - الزناد الدقيق
+    })
+    
+    # الحد الأدنى لعدد الشموع
+    min_candles_required: int = 200
+    
+    # عتبات درجة المحاذاة
+    perfect_alignment_threshold: int = 85
+    strong_alignment_threshold: int = 70
+    partial_alignment_threshold: int = 50
+    conflicting_threshold: int = 30
+    
+    # عقوبات التعارضات
+    critical_conflict_penalty: float = 100.0
+    major_conflict_penalty: float = 40.0
+    moderate_conflict_penalty: float = 25.0
+    minor_conflict_penalty: float = 10.0
+
+
+# إضافة إلى create_default_configs
+def create_default_configs():
+    """إنشاء جميع الإعدادات الافتراضية والتحقق من صحتها"""
+    weights = ScoringWeights()
+    weights.validate()
+    
+    return {
+        "weights": weights,
+        "thresholds": SignalThresholds(),
+        "regime": MarketRegimeThresholds(),
+        "trading": TradingConfig(),
+        "api": APIConfig(),
+        "logging": LoggingConfig(),
+        "telegram": TelegramConfig(),
+        "backtest": BacktestConfig(),
+        "mtf": MTFConfig(),  # [جديد]
+    }
+
+
+# التصدير
+DEFAULT_MTF = MTFConfig()
