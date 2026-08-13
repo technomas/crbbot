@@ -23,7 +23,7 @@ Crypto Signal Bot - Multi-Timeframe Analysis Framework
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Dict, List, Optional, Tuple, Any, Union
-from datetime import datetime
+from datetime import datetime, timezone
 import logging
 
 logger = logging.getLogger(__name__)
@@ -189,7 +189,7 @@ class TimeframeData:
     trend: TimeframeTrend = TimeframeTrend.UNKNOWN
     
     # بيانات إضافية
-    timestamp: datetime = field(default_factory=datetime.utcnow)
+    timestamp: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     
     @property
     def current_price(self) -> Optional[float]:
@@ -225,7 +225,7 @@ class MTFAnalysisResult:
     """نتيجة التحليل متعدد الأطر"""
     
     symbol: str
-    timestamp: datetime = field(default_factory=datetime.utcnow)
+    timestamp: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     
     # الاتجاهات لكل إطار
     trends: Dict[str, TimeframeTrend] = field(default_factory=dict)
