@@ -4,6 +4,13 @@ Crypto Signal Bot - Multi-Timeframe Analysis Framework
 ==============================================================================
 إطار التحليل متعدد الأطر الزمنية
 
+الأطر المستخدمة (جميعها أصلية على MEXC):
+- 1W (أسبوعي - Macro Trend)
+- 1d (يومي - Main Trend)
+- 4h (4 ساعات - Primary Direction)
+- 1h (ساعة - Entry Timing)
+- 15m (15 دقيقة - Precise Trigger)
+
 المكونات الرئيسية:
 1. TimeframeManager: إدارة بيانات الأطر الزمنية
 2. TrendDetector: اكتشاف الاتجاه لكل إطار
@@ -15,14 +22,16 @@ Crypto Signal Bot - Multi-Timeframe Analysis Framework
 المبادئ الأساسية:
 - الإطار الأعلى له الأولوية دائماً
 - لا نستخدم بيانات الشموع غير المكتملة (No Lookahead Bias)
-- Gold Setup يتطلب توافق كل الأطر العليا
+- Gold Setup يتطلب توافق الأطر العليا (1W/1D/4H)
 - التضارب القوي = رفض فوري
+
+آخر تحديث: المرحلة الرابعة (Native Timeframes - 1W بدلاً من 12h)
 ==============================================================================
 """
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Dict, List, Optional, Tuple, Any, Union
+from typing import Dict, List, Optional, Tuple, Any
 from datetime import datetime, timezone
 import logging
 
@@ -66,7 +75,7 @@ class SetupQuality(str, Enum):
     """
     جودة الإعداد (Setup Quality)
     
-    GOLD: كل الأطر العليا صاعدة + Pullback صحي + Trigger
+    GOLD: الأطر العليا (1W/1D/4H) صاعدة + Pullback صحي + Trigger
     SILVER: 4H+1H صاعدة + Trigger
     BRONZE: 1H Reversal + Confirmation
     CONFLICT: تضارب واضح بين الأطر
@@ -164,9 +173,13 @@ class Candle:
 
 @dataclass
 class TimeframeData:
-    """بيانات إطار زمني واحد"""
+    """
+    بيانات إطار زمني واحد
     
-    timeframe: str                                    # "15m", "1h", "4h", "12h", "1d"
+    الأطر المدعومة: "15m", "1h", "4h", "1d", "1W"
+    """
+    
+    timeframe: str
     candles: List[Candle] = field(default_factory=list)
     
     # المؤشرات المحسوبة
@@ -200,8 +213,11 @@ class TimeframeData:
     
     @property
     def is_data_sufficient(self) -> bool:
-        """هل البيانات كافية للتحليل؟ (نحتاج 200+ شمعة لـ EMA200)"""
-        return len(self.candles) >= 200
+        """هل البيانات كافية للتحليل؟ (نحتاج 200+ شمعة لـ EMA200 عادة)"""
+        # ملاحظة: الحد الأدنى الحقيقي يعتمد على الإطار
+        # 1W يحتاج 100 شمعة فقط، باقي الأطر 200
+        # سيتم التحقق من ذلك في TimeframeManager.has_sufficient_data
+        return len(self.candles) >= 50  # حد أدنى عام
     
     @property
     def candle_count(self) -> int:
@@ -302,9 +318,12 @@ class TimeframeManager:
     """
     مدير الأطر الزمنية المتعددة
     
+    الأطر المدعومة (جميعها أصلية على MEXC):
+    - 1W, 1d, 4h, 1h, 15m
+    
     المسؤوليات:
     1. تخزين بيانات كل إطار زمني
-    2. التحقق من كفاية البيانات
+    2. التحقق من كفاية البيانات (مع حدود مخصصة لكل إطار)
     3. توحيد صيغة البيانات
     4. منع استخدام بيانات الشموع غير المكتملة (No Lookahead Bias)
     """
@@ -322,6 +341,7 @@ class TimeframeManager:
     }
     
     # الحد الأدنى لعدد الشموع المطلوبة لكل إطار
+    # ملاحظة: 1W يحتاج عدداً أقل لأن 100 شمعة أسبوعية = سنتين
     MIN_CANDLES: Dict[str, int] = {
         "1W": 100,
         "1d": 200,
@@ -357,7 +377,7 @@ class TimeframeManager:
         إضافة شموع من قائمة
         
         Args:
-            tf: الإطار الزمني
+            tf: الإطار الزمني (1W, 1d, 4h, 1h, 15m)
             candles_data: قائمة بصرية [timestamp, open, high, low, close, volume]
         """
         if tf not in self.timeframes:
@@ -394,7 +414,13 @@ class TimeframeManager:
         return None
     
     def has_sufficient_data(self, tf: str) -> bool:
-        """هل البيانات كافية لإطار زمني معين؟"""
+        """
+        هل البيانات كافية لإطار زمني معين؟
+        
+        كل إطار له حد أدنى مخصص:
+        - 1W: 100 شمعة (سنتان تقريباً)
+        - 1d, 4h, 1h, 15m: 200 شمعة
+        """
         data = self.get_data(tf)
         if data:
             min_required = self.MIN_CANDLES.get(tf, 200)
@@ -407,6 +433,9 @@ class TimeframeManager:
         
         Returns:
             (is_valid, missing_or_insufficient)
+        
+        Note:
+            نسمح بإطار واحد ناقص كحد أقصى (عادة 1W للعملات الحديثة)
         """
         missing = []
         insufficient = []
@@ -417,7 +446,7 @@ class TimeframeManager:
             elif not self.has_sufficient_data(tf):
                 insufficient.append(tf)
         
-        # نسمح بإطار واحد ناقص كحد أقصى
+        # نسمح بإطار واحد ناقص كحد أقصى (غالباً 1W للعملات حديثة الإدراج)
         is_valid = len(missing) == 0 and len(insufficient) <= 1
         
         issues = missing + insufficient
@@ -492,9 +521,14 @@ class TrendDetector:
         Returns:
             TimeframeTrend
         """
-        # التحقق من كفاية البيانات
-        if not data.is_data_sufficient:
-            logger.warning(f"Insufficient data for trend detection ({data.candle_count} candles)")
+        # التحقق من كفاية البيانات بناءً على الإطار
+        # 1W يحتاج 100 شمعة فقط، باقي الأطر 200
+        min_candles = TimeframeManager.MIN_CANDLES.get(data.timeframe, 200)
+        if data.candle_count < min_candles:
+            logger.warning(
+                f"Insufficient data for trend detection on {data.timeframe} "
+                f"({data.candle_count} < {min_candles} candles)"
+            )
             return TimeframeTrend.UNKNOWN
         
         price = data.current_price
@@ -505,7 +539,7 @@ class TrendDetector:
         ema_slow = data.ema_slow
         
         if ema_fast is None or ema_slow is None:
-            logger.warning("EMA values not available")
+            logger.warning(f"EMA values not available for {data.timeframe}")
             return TimeframeTrend.UNKNOWN
         
         # حساب نسبة البعد عن EMAs
@@ -548,7 +582,7 @@ class TrendDetector:
         if price > ema_fast > ema_slow:
             if has_hh and has_hl:
                 return TimeframeTrend.STRONG_BULLISH
-            elif ema_fast_distance > 1.0:  # أكثر من 1% فوق EMA50
+            elif ema_fast_distance > 1.0:
                 return TimeframeTrend.BULLISH
             else:
                 return TimeframeTrend.BULLISH
@@ -717,7 +751,15 @@ class AlignmentEngine:
         return min(score, 40.0)
     
     def _calculate_hierarchy_score(self, trends: Dict[str, TimeframeTrend]) -> float:
-        """حساب درجة التسلسل الهرمي (30 نقطة)"""
+        """
+        حساب درجة التسلسل الهرمي (30 نقطة)
+        
+        القاعدة: الإطار الأعلى له الأولوية
+        - 1W (Macro): 8 نقاط
+        - 1D (Main): 10 نقاط
+        - 4H (Primary): 7 نقاط
+        - 1H (Pullback): 5 نقاط
+        """
         score = 0.0
         
         trend_1w = trends.get("1W", TimeframeTrend.UNKNOWN)
@@ -726,31 +768,35 @@ class AlignmentEngine:
         trend_1h = trends.get("1h", TimeframeTrend.UNKNOWN)
         
         # ── 1W (Macro): 8 نقاط ──
+        # UNKNOWN مقبول للعملات حديثة الإدراج (أقل من سنة)
         if trend_1w.is_bullish:
             score += 8
         elif trend_1w == TimeframeTrend.NEUTRAL:
             score += 4
-        # UNKNOWN مقبول (عملات حديثة) = 0 بدون عقوبة
+        elif trend_1w == TimeframeTrend.UNKNOWN:
+            score += 2  # بعض النقاط للعملات الحديثة
+        # BEARISH: 0 نقاط
         
-        # ── 1D: 10 نقاط ──
+        # ── 1D (Main): 10 نقاط ──
         if trend_1d.is_bullish:
             score += 10
         elif trend_1d == TimeframeTrend.NEUTRAL:
             score += 5
         
-        # ── 4H: 7 نقاط ──
+        # ── 4H (Primary): 7 نقاط ──
         if trend_4h.is_bullish:
             if trend_1d.is_bullish:
-                score += 7
+                score += 7  # توافق كامل
             else:
                 score += 3
         elif trend_4h == TimeframeTrend.NEUTRAL:
             score += 2
         
-        # ── 1H Pullback: 5 نقاط ──
+        # ── 1H (Pullback): 5 نقاط ──
+        # Pullback مقبول فقط إذا كان 4H صاعداً
         if trend_1h in [TimeframeTrend.NEUTRAL, TimeframeTrend.BEARISH]:
             if trend_4h.is_bullish:
-                score += 5
+                score += 5  # Pullback صحي
         
         return min(score, 30.0)
     
@@ -787,8 +833,8 @@ class SetupQualityDetector:
     """
     كاشف جودة الإعداد (Gold / Silver / Bronze / Conflict / Invalid)
     
-    Gold Setup:
-    - 1D, 12H, 4H صاعدة (STRONG_BULLISH أو BULLISH)
+    Gold Setup (الأفضل):
+    - 1W, 1D, 4H صاعدة (أو 1W unknown/neutral للعملات الحديثة)
     - 1H Pullback (NEUTRAL أو BEARISH)
     - 15M Trigger (BULLISH مع BOS)
     
@@ -832,7 +878,7 @@ class SetupQualityDetector:
         trend_15m = trends.get("15m", TimeframeTrend.UNKNOWN)
         
         # ── فحص Gold Setup ──
-        # 1W UNKNOWN أو NEUTRAL مقبول (عملات حديثة الإدراج)
+        # 1W UNKNOWN أو NEUTRAL مقبول للعملات حديثة الإدراج
         macro_ok = trend_1w.is_bullish or trend_1w in (
             TimeframeTrend.NEUTRAL, TimeframeTrend.UNKNOWN
         )
@@ -846,7 +892,7 @@ class SetupQualityDetector:
         has_trigger = trend_15m.is_bullish and has_bos
         
         if higher_tfs_bullish and is_pullback and has_trigger:
-            reasons.append("🏆 GOLD SETUP: All higher TFs bullish + Pullback + Trigger")
+            reasons.append("🏆 GOLD SETUP: 1W/1D/4H bullish + Pullback + Trigger")
             return SetupQuality.GOLD, reasons
         
         # ── فحص Silver Setup ──
@@ -882,13 +928,14 @@ class SetupQualityDetector:
 
 class ConflictResolver:
     """
-    محل التعارضات بين الأطر الزمنية
+    محلل التعارضات بين الأطر الزمنية
     
     القواعد:
     1. إذا كان 1D STRONG_BEARISH → رفض فوري
     2. إذا كان 1D BEARISH و 4H BULLISH → تخفيض النقاط بشدة
     3. إذا كان هناك تضارب 1H و 15M → انتظار تأكيد
     4. الإطار الأعلى له الأولوية دائماً
+    5. 1W UNKNOWN مقبول (عملات حديثة الإدراج)
     """
     
     # عقوبات التعارضات
@@ -918,7 +965,8 @@ class ConflictResolver:
         penalty = 0.0
         is_valid = True
         
-        trend_1W = trends.get("1W", TimeframeTrend.UNKNOWN)
+        # [إصلاح] استخدام trend_1w بدلاً من trend_1W (lowercase)
+        trend_1w = trends.get("1W", TimeframeTrend.UNKNOWN)
         trend_1d = trends.get("1d", TimeframeTrend.UNKNOWN)
         trend_4h = trends.get("4h", TimeframeTrend.UNKNOWN)
         trend_1h = trends.get("1h", TimeframeTrend.UNKNOWN)
@@ -947,13 +995,17 @@ class ConflictResolver:
         elif trend_4h.is_bearish:
             penalty += 15.0
         
-       # ── قاعدة 4: 1H و 15M متعاكسان ──
+        # ── قاعدة 4: 1H و 15M متعاكسان ──
         if trend_1h.is_bearish and trend_15m.is_bullish:
             conflicts.append("⚠️ MINOR CONFLICT: 1H bearish vs 15M bullish")
             penalty += self.PENALTIES["minor_1h_vs_15m"]
         
         # ── قاعدة 5: بيانات غير كافية ──
-        unknown_count = sum(1 for t in trends.values() if t == TimeframeTrend.UNKNOWN)
+        # استثناء: 1W قد يكون UNKNOWN للعملات الحديثة (لا يُعتبر نقصاً)
+        unknown_count = sum(
+            1 for tf, t in trends.items()
+            if t == TimeframeTrend.UNKNOWN and tf != "1W"
+        )
         if unknown_count >= 3:
             conflicts.append("❌ Insufficient data for analysis")
             is_valid = False
@@ -972,6 +1024,8 @@ class ConflictResolver:
 class MultiTimeframeAnalyzer:
     """
     المحلل الرئيسي متعدد الأطر الزمنية
+    
+    الأطر المستخدمة: 1W, 1d, 4h, 1h, 15m (جميعها أصلية على MEXC)
     
     يجمع بين:
     - TimeframeManager: إدارة البيانات
@@ -1153,7 +1207,7 @@ if __name__ == "__main__":
     )
     
     print("=" * 70)
-    print("🧪 Multi-Timeframe Framework - Test")
+    print("🧪 Multi-Timeframe Framework - Test (Native Timeframes)")
     print("=" * 70)
     
     # إنشاء بيانات وهمية للاختبار
@@ -1182,7 +1236,11 @@ if __name__ == "__main__":
     def create_mock_timeframe_data(tf: str, trend: str) -> TimeframeData:
         """إنشاء بيانات وهمية لإطار زمني"""
         data = TimeframeData(timeframe=tf)
-        data.candles = create_mock_candles(250, trend)
+        
+        # عدد الشموع يعتمد على الإطار
+        # 1W يحتاج 100 فقط، باقي الأطر 250
+        candle_count = 120 if tf == "1W" else 250
+        data.candles = create_mock_candles(candle_count, trend)
         
         # حساب EMA وهمي
         current_price = data.candles[-1].close
@@ -1239,13 +1297,13 @@ if __name__ == "__main__":
     for r in result.reasons[:5]:
         print(f"  {r}")
     
-    # ── اختبار 2: Conflict Scenario ──
+    # ── اختبار 2: Conflict Scenario (1D Bearish vs 4H Bullish) ──
     print("\n📊 Test 2: Conflict Scenario")
     print("-" * 70)
     
     manager2 = TimeframeManager("TEST2/USDT")
+    manager2.add_timeframe("1W", create_mock_timeframe_data("1W", "bearish"))  # [تم التحديث]
     manager2.add_timeframe("1d", create_mock_timeframe_data("1d", "bearish"))
-    manager2.add_timeframe("12h", create_mock_timeframe_data("12h", "bearish"))
     manager2.add_timeframe("4h", create_mock_timeframe_data("4h", "bullish"))
     manager2.add_timeframe("1h", create_mock_timeframe_data("1h", "bullish"))
     manager2.add_timeframe("15m", create_mock_timeframe_data("15m", "bullish"))
@@ -1260,13 +1318,13 @@ if __name__ == "__main__":
     print(f"Has Critical Conflict: {result2.has_critical_conflict}")
     print(f"Conflicts: {result2.conflicts}")
     
-    # ── اختبار 3: Perfect Alignment ──
+    # ── اختبار 3: Perfect Alignment (All Bullish) ──
     print("\n📊 Test 3: Perfect Alignment (All Bullish)")
     print("-" * 70)
     
     manager3 = TimeframeManager("TEST3/USDT")
+    manager3.add_timeframe("1W", create_mock_timeframe_data("1W", "bullish"))  # [تم التحديث]
     manager3.add_timeframe("1d", create_mock_timeframe_data("1d", "bullish"))
-    manager3.add_timeframe("12h", create_mock_timeframe_data("12h", "bullish"))
     manager3.add_timeframe("4h", create_mock_timeframe_data("4h", "bullish"))
     manager3.add_timeframe("1h", create_mock_timeframe_data("1h", "bullish"))
     manager3.add_timeframe("15m", create_mock_timeframe_data("15m", "bullish"))
@@ -1280,6 +1338,27 @@ if __name__ == "__main__":
     print(f"Alignment Score: {result3.alignment_score}/100")
     print(f"Alignment Level: {result3.alignment_level.emoji} {result3.alignment_level.value}")
     print(f"Bullish Count: {result3.bullish_count}/5")
+    
+    # ── اختبار 4: New Coin with UNKNOWN 1W ──
+    print("\n📊 Test 4: New Coin (1W UNKNOWN - still valid)")
+    print("-" * 70)
+    
+    manager4 = TimeframeManager("NEWCOIN/USDT")
+    # لا نضيف 1W (يحاكي عملة حديثة الإدراج)
+    manager4.add_timeframe("1d", create_mock_timeframe_data("1d", "bullish"))
+    manager4.add_timeframe("4h", create_mock_timeframe_data("4h", "bullish"))
+    manager4.add_timeframe("1h", create_mock_timeframe_data("1h", "neutral"))
+    manager4.add_timeframe("15m", create_mock_timeframe_data("15m", "bullish"))
+    
+    result4 = analyzer.analyze(manager4, has_bos=True, has_volume_confirmation=True)
+    
+    print(f"Symbol: {result4.symbol}")
+    print(f"\nTrends:")
+    print(format_trends(result4.trends))
+    print(f"\nSetup Quality: {result4.setup_quality.emoji} {result4.setup_quality.value}")
+    print(f"Alignment Score: {result4.alignment_score}/100")
+    print(f"Is Valid: {result4.is_valid}")
+    print(f"Note: 1W is UNKNOWN but still valid (we allow 1 missing timeframe)")
     
     print("\n" + "=" * 70)
     print("✅ All tests completed!")
