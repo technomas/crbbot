@@ -56,8 +56,17 @@ class MarketDataManager:
         fg = manager.get_fear_greed_index()
     """
     
-    # الأطر الزمنية المطلوبة
-    REQUIRED_TIMEFRAMES = ["15m", "1h", "4h", "12h", "1d"]
+    # الأطر الزمنية المطلوبة (أطر أصلية على MEXC فقط)
+    REQUIRED_TIMEFRAMES = ["15m", "1h", "4h", "1d", "1W"]
+
+    # الحد الأدنى لعدد الشموع لكل إطار (1W يحتاج أقل)
+    MIN_CANDLES_PER_TF = {
+        "15m": 200,
+        "1h": 200,
+        "4h": 200,
+        "1d": 200,
+        "1W": 100,
+    }
     
     # URLs للمصادر الخارجية
     COINGECKO_BASE_URL = "https://api.coingecko.com/api/v3"
@@ -113,20 +122,15 @@ class MarketDataManager:
         
         for tf in self.REQUIRED_TIMEFRAMES:
             try:
-                # ── [تعديل] إذا كان 12h، نطلب limit أكبر ──
-                # لأن MEXC لا يوفر 12h مباشرة، نحسبه من 4h
-                # كل 3 شموع 4h = شمعة 12h واحدة
-                tf_limit = limit
-                if tf == "12h":
-                    # نحتاج 3x الشموع المطلوبة للحصول على العدد المطلوب بعد التجميع
-                    tf_limit = min(limit * 3, 1000)  # max 1000 على MEXC
+                # جلب Klines من MEXC (إطار أصلي، بدون تجميع)
+                klines = self.mexc.get_klines(symbol, tf, limit=limit)
                 
-                # جلب Klines من MEXC
-                klines = self.mexc.get_klines(symbol, tf, limit=tf_limit)
-                
-                # التحقق من الصحة
+                # التحقق من الصحة مع حد أدنى مخصص لكل إطار
                 is_valid, errors = self.validator.validate_klines(
-                    klines, symbol=symbol, timeframe=tf
+                    klines,
+                    symbol=symbol,
+                    timeframe=tf,
+                    min_candles=self.MIN_CANDLES_PER_TF.get(tf, 200),
                 )
                 
                 if is_valid:
