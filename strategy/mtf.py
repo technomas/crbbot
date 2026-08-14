@@ -918,8 +918,8 @@ class ConflictResolver:
         penalty = 0.0
         is_valid = True
         
+        trend_1W = trends.get("1W", TimeframeTrend.UNKNOWN)
         trend_1d = trends.get("1d", TimeframeTrend.UNKNOWN)
-        trend_12h = trends.get("12h", TimeframeTrend.UNKNOWN)
         trend_4h = trends.get("4h", TimeframeTrend.UNKNOWN)
         trend_1h = trends.get("1h", TimeframeTrend.UNKNOWN)
         trend_15m = trends.get("15m", TimeframeTrend.UNKNOWN)
@@ -947,7 +947,7 @@ class ConflictResolver:
         elif trend_4h.is_bearish:
             penalty += 15.0
         
-        # ── قاعدة 4: 1H و 15M متعاكسان ──
+       # ── قاعدة 4: 1H و 15M متعاكسان ──
         if trend_1h.is_bearish and trend_15m.is_bullish:
             conflicts.append("⚠️ MINOR CONFLICT: 1H bearish vs 15M bullish")
             penalty += self.PENALTIES["minor_1h_vs_15m"]
@@ -1217,8 +1217,8 @@ if __name__ == "__main__":
     print("-" * 70)
     
     manager = TimeframeManager("TEST/USDT")
+    manager.add_timeframe("1W", create_mock_timeframe_data("1W", "bullish"))
     manager.add_timeframe("1d", create_mock_timeframe_data("1d", "bullish"))
-    manager.add_timeframe("12h", create_mock_timeframe_data("12h", "bullish"))
     manager.add_timeframe("4h", create_mock_timeframe_data("4h", "bullish"))
     manager.add_timeframe("1h", create_mock_timeframe_data("1h", "neutral"))  # Pullback
     manager.add_timeframe("15m", create_mock_timeframe_data("15m", "bullish"))  # Trigger
