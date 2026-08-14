@@ -56,6 +56,7 @@ class DataValidator:
         klines: List[List],
         symbol: str = "UNKNOWN",
         timeframe: str = "1h",
+        min_candles: Optional[int] = None,
     ) -> Tuple[bool, List[str]]:
         """
         التحقق من صحة بيانات Klines (OHLCV)
@@ -71,9 +72,10 @@ class DataValidator:
         errors = []
         
         # ── فحص 1: كفاية البيانات ──
-        if len(klines) < self.min_candles:
+        required = min_candles if min_candles is not None else self.min_candles
+        if len(klines) < required:
             errors.append(
-                f"Insufficient data: {len(klines)} candles < {self.min_candles} required"
+                f"Insufficient data: {len(klines)} candles < {required} required"
             )
         
         if len(klines) == 0:
