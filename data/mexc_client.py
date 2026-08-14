@@ -1,6 +1,6 @@
 """
 ==============================================================================
-Crypto Signal Bot - MEXC API Client (Fixed Version)
+Crypto Signal Bot - MEXC API Client
 ==============================================================================
 عميل MEXC Public API v3 لجلب بيانات السوق
 
@@ -11,11 +11,20 @@ Crypto Signal Bot - MEXC API Client (Fixed Version)
 - GET /api/v3/depth        → Order book
 - GET /api/v3/time         → Server time
 
+الأطر الزمنية المستخدمة (جميعها أصلية على MEXC):
+- 15m (15 دقيقة)
+- 1h → يتم إرسالها كـ "60m" لـ MEXC
+- 4h (4 ساعات)
+- 1d (يومي)
+- 1W (أسبوعي)
+
 ملاحظات:
 - لا يحتاج API Key للبيانات العامة
 - Rate Limit: 12 requests/second
 - Max klines per request: 1000
-- 12h interval غير متوفر → نحسبه من 4h (إصلاح مدمج)
+- جميع الأطر أصلية (لا يوجد تجميع)
+
+آخر تحديث: المرحلة الرابعة (Native Timeframes)
 ==============================================================================
 """
 
@@ -67,6 +76,7 @@ class MEXCClient:
     AVAILABLE_INTERVALS = ["1m", "5m", "15m", "30m", "60m", "4h", "1d", "1W", "1M"]
 
     # تحويل الأطر الزمنية المطلوبة إلى صيغة MEXC
+    # ملاحظة: جميع الأطر أصلية على MEXC ما عدا 1h التي يتم إرسالها كـ "60m"
     INTERVAL_MAP = {
         "15m": "15m",
         "1h": "60m",     # MEXC يستخدم "60m" بدلاً من "1h"
@@ -218,18 +228,26 @@ class MEXCClient:
 
         Args:
             symbol: رمز العملة (مثل "BTCUSDT")
-            interval: الإطار الزمني ("15m", "1h", "4h", "12h", "1d")
+            interval: الإطار الزمني ("15m", "1h", "4h", "1d", "1W")
             limit: عدد الشموع (max 1000)
+            start_time: وقت البداية (Unix timestamp ms) - اختياري
+            end_time: وقت النهاية (Unix timestamp ms) - اختياري
+            use_cache: هل نستخدم الـ cache؟
 
         Returns:
             قائمة الشموع: [[timestamp, open, high, low, close, volume], ...]
+        
+        Note:
+            - جميع الأطر أصلية على MEXC (لا يوجد تجميع)
+            - الإطار 1h يتم إرساله كـ "60m" لـ MEXC
+            - الحد الأقصى للشموع في الطلب الواحد: 1000
         """
-        # ── [إصلاح 12h] ────────────────────────────────────────────────
-        # MEXC لا يوفر 12h مباشرة، نحسبه من 4h
-        # كل 3 شموع 4h = شمعة 12h واحدة
-        # لذلك نطلب 3 أضعاف الشموع المطلوبة (بحد أقصى 1000)
-        actual_limit = limit
-        # ────────────────────────────────────────────────────────────────
+        # التحقق من صحة الإطار الزمني
+        if interval not in self.INTERVAL_MAP:
+            logger.warning(
+                f"Unknown interval '{interval}'. "
+                f"Supported: {list(self.INTERVAL_MAP.keys())}"
+            )
 
         # تحويل الإطار الزمني لصيغة MEXC
         mexc_interval = self.INTERVAL_MAP.get(interval, interval)
@@ -244,11 +262,11 @@ class MEXCClient:
         }
         cache_ttl = ttl_map.get(interval, 60.0)
 
-        # بناء المعاملات
+        # بناء المعاملات (الحد الأقصى 1000 شمعة على MEXC)
         params = {
             "symbol": symbol,
             "interval": mexc_interval,
-            "limit": min(actual_limit, 1000),
+            "limit": min(limit, 1000),
         }
 
         if start_time:
@@ -266,6 +284,8 @@ class MEXCClient:
         )
 
         # تحويل البيانات لصيغة موحدة
+        # MEXC format: [openTime, open, high, low, close, volume, closeTime, ...]
+        # نحن نحتاج: [timestamp, open, high, low, close, volume]
         klines = []
         for candle in raw_data:
             if len(candle) >= 6:
@@ -278,44 +298,26 @@ class MEXCClient:
                     float(candle[5]),     # volume
                 ])
 
-
         logger.info(f"Fetched {len(klines)} klines for {symbol} ({interval})")
 
         return klines
-
-    def _aggregate_to_12h(self, klines_4h: List[List]) -> List[List]:
-        """تجميع شموع 4H إلى شموع 12H (كل 3 شموع 4H = شمعة 12H)"""
-        if len(klines_4h) < 3:
-            return klines_4h
-
-        klines_12h = []
-
-        for i in range(0, len(klines_4h) - 2, 3):
-            group = klines_4h[i:i + 3]
-
-            if len(group) == 3:
-                aggregated = [
-                    group[0][0],               # timestamp (أول شمعة)
-                    group[0][1],               # open (أول شمعة)
-                    max(c[2] for c in group),  # high (أعلى)
-                    min(c[3] for c in group),  # low (أدنى)
-                    group[-1][4],              # close (آخر شمعة)
-                    sum(c[5] for c in group),  # volume (المجموع)
-                ]
-                klines_12h.append(aggregated)
-
-        logger.debug(
-            f"Aggregated {len(klines_4h)} 4H candles -> {len(klines_12h)} 12H candles"
-        )
-
-        return klines_12h
 
     def get_ticker_24h(
         self,
         symbol: Optional[str] = None,
         use_cache: bool = True,
     ) -> Dict[str, Any]:
-        """جلب بيانات Ticker 24h"""
+        """
+        جلب بيانات Ticker 24h
+        
+        Args:
+            symbol: رمز العملة (None = جميع العملات)
+            use_cache: هل نستخدم الـ cache؟
+        
+        Returns:
+            - إذا تم تحديد symbol: dict بمعلومات العملة
+            - إذا لم يتم: list بـ dicts لجميع العملات
+        """
         params = {}
         if symbol:
             params["symbol"] = symbol
@@ -327,7 +329,7 @@ class MEXCClient:
             cache_ttl=CacheTTL.TICKER_24H,
         )
 
-        # إذا طلبنا عملة واحدة، نعيد dict
+        # إذا طلبنا عملة واحدة، نعيد dict مباشرة
         if symbol and isinstance(data, list) and len(data) == 1:
             return data[0]
 
@@ -338,7 +340,7 @@ class MEXCClient:
         symbol: Optional[str] = None,
         use_cache: bool = True,
     ) -> Dict[str, Any]:
-        """جلب معلومات المنصة"""
+        """جلب معلومات المنصة ( Exchange Info)"""
         params = {}
         if symbol:
             params["symbol"] = symbol
@@ -356,7 +358,20 @@ class MEXCClient:
         limit: int = 20,
         use_cache: bool = True,
     ) -> Dict[str, Any]:
-        """جلب Order Book"""
+        """
+        جلب Order Book
+        
+        Args:
+            symbol: رمز العملة
+            limit: عدد المستويات (5, 10, 20, 50, 100, 500)
+            use_cache: هل نستخدم الـ cache؟
+        
+        Returns:
+            {
+                "bids": [[price, qty], ...],
+                "asks": [[price, qty], ...],
+            }
+        """
         params = {
             "symbol": symbol,
             "limit": limit,
@@ -370,12 +385,29 @@ class MEXCClient:
         )
 
     def get_server_time(self) -> int:
-        """جلب وقت الخادم (Unix timestamp ms)"""
+        """
+        جلب وقت الخادم
+        
+        Returns:
+            Unix timestamp بالمللي ثانية
+        """
         data = self._make_request("/time", use_cache=False)
         return int(data.get("serverTime", 0))
 
     def get_spread(self, symbol: str) -> Optional[float]:
-        """حساب الـ Spread كنسبة مئوية"""
+        """
+        حساب الـ Spread كنسبة مئوية
+        
+        Args:
+            symbol: رمز العملة
+        
+        Returns:
+            الـ Spread كنسبة مئوية، أو None في حالة الفشل
+        
+        Example:
+            spread = client.get_spread("BTCUSDT")
+            # => 0.0125 (= 0.0125%)
+        """
         try:
             order_book = self.get_order_book(symbol, limit=5)
 
@@ -399,11 +431,17 @@ class MEXCClient:
             return None
 
     def get_all_symbols(self) -> List[str]:
-        """جلب جميع رموز التداول النشطة (أزواج USDT)"""
+        """
+        جلب جميع رموز التداول النشطة (أزواج USDT فقط)
+        
+        Returns:
+            قائمة بالرموز مثل ["BTCUSDT", "ETHUSDT", ...]
+        """
         try:
             info = self.get_exchange_info(use_cache=True)
             symbols = info.get("symbols", [])
 
+            # فلترة الأزواج النشطة فقط (status = "1") وأزواج USDT
             active_symbols = [
                 s["symbol"] for s in symbols
                 if str(s.get("status")) == "1"
@@ -416,6 +454,25 @@ class MEXCClient:
         except Exception as e:
             logger.error(f"Failed to get symbols: {e}")
             return []
+
+    def get_latest_price(self, symbol: str) -> Optional[float]:
+        """
+        جلب آخر سعر لعملة معينة (اختصار لـ ticker)
+        
+        Args:
+            symbol: رمز العملة
+        
+        Returns:
+            السعر الحالي أو None
+        """
+        try:
+            ticker = self.get_ticker_24h(symbol, use_cache=True)
+            if isinstance(ticker, dict):
+                return float(ticker.get("lastPrice", 0))
+            return None
+        except Exception as e:
+            logger.warning(f"Failed to get latest price for {symbol}: {e}")
+            return None
 
     # ─────────────────────────────────────────────────────────────────────
     # Statistics & Cleanup
@@ -440,6 +497,7 @@ class MEXCClient:
         logger.info("MEXC Client session closed")
 
     def __enter__(self):
+        """دعم استخدام with statement"""
         return self
 
     def __exit__(self, exc_type, exc_val, exc_tb):
@@ -457,50 +515,98 @@ if __name__ == "__main__":
     )
 
     print("=" * 70)
-    print("MEXC Client - Test (Fixed Version)")
+    print("🔌 MEXC Client - Test (Native Timeframes)")
     print("=" * 70)
 
     client = MEXCClient()
 
     try:
         # Test 1: Server Time
-        print("\nTest 1: Server Time")
+        print("\n📊 Test 1: Server Time")
         server_time = client.get_server_time()
         print(f"   Server Time: {server_time}")
         print(f"   Human Readable: {datetime.fromtimestamp(server_time / 1000, tz=timezone.utc)}")
 
-        # Test 2: Klines 1H
-        print("\nTest 2: Klines (BTCUSDT 1H)")
-        klines = client.get_klines("BTCUSDT", "1h", limit=10)
-        print(f"   Fetched {len(klines)} candles")
+        # Test 2: Klines across all timeframes (BTC)
+        print("\n📊 Test 2: Klines Across All Timeframes (BTCUSDT)")
+        timeframes_to_test = [
+            ("15m", 10),
+            ("1h", 10),
+            ("4h", 10),
+            ("1d", 10),
+            ("1W", 10),
+        ]
+        
+        for tf, limit in timeframes_to_test:
+            try:
+                klines = client.get_klines("BTCUSDT", tf, limit=limit)
+                status = "✅" if klines else "❌"
+                print(f"   {status} {tf:>3}: {len(klines)} candles")
+                
+                if klines:
+                    last = klines[-1]
+                    print(f"      Last: O={last[1]:.2f} H={last[2]:.2f} L={last[3]:.2f} C={last[4]:.2f}")
+            except Exception as e:
+                print(f"   ❌ {tf}: Error - {e}")
 
-        # Test 3: Klines 12H (اختبار الإصلاح)
-        print("\nTest 3: Klines 12H (Fix Verification)")
-        klines_12h = client.get_klines("BTCUSDT", "12h", limit=500)
-        print(f"   Fetched {len(klines_12h)} candles (expected ~333)")
-
-        # Test 4: Ticker 24h
-        print("\nTest 4: Ticker 24h (BTCUSDT)")
+        # Test 3: Ticker 24h
+        print("\n📊 Test 3: Ticker 24h (BTCUSDT)")
         ticker = client.get_ticker_24h("BTCUSDT")
         if isinstance(ticker, dict):
-            print(f"   Last Price: {ticker.get('lastPrice')}")
-            print(f"   24h Change: {ticker.get('priceChangePercent')}%")
+            print(f"   Last Price: ${float(ticker.get('lastPrice', 0)):,.2f}")
+            print(f"   24h Change: {float(ticker.get('priceChangePercent', 0)):+.2f}%")
+            print(f"   24h High: ${float(ticker.get('highPrice', 0)):,.2f}")
+            print(f"   24h Low: ${float(ticker.get('lowPrice', 0)):,.2f}")
+            print(f"   24h Volume: {float(ticker.get('quoteVolume', 0)):,.0f} USDT")
 
-        # Test 5: Statistics
-        print("\nTest 5: Statistics")
+        # Test 4: Spread
+        print("\n📊 Test 4: Spread (BTCUSDT)")
+        spread = client.get_spread("BTCUSDT")
+        if spread is not None:
+            print(f"   Spread: {spread:.4f}%")
+            if spread < 0.05:
+                print(f"   ✅ Excellent spread")
+            elif spread < 0.1:
+                print(f"   ✅ Good spread")
+            else:
+                print(f"   ⚠️ Wide spread")
+
+        # Test 5: Latest Price
+        print("\n📊 Test 5: Latest Price (ETHUSDT)")
+        price = client.get_latest_price("ETHUSDT")
+        if price:
+            print(f"   ETH Price: ${price:,.2f}")
+
+        # Test 6: All Symbols Count
+        print("\n📊 Test 6: Available Symbols")
+        symbols = client.get_all_symbols()
+        print(f"   Total active USDT pairs: {len(symbols)}")
+        
+        # عرض أشهر 5 عملات
+        popular = ["BTCUSDT", "ETHUSDT", "SOLUSDT", "BNBUSDT", "XRPUSDT"]
+        for sym in popular:
+            found = "✅" if sym in symbols else "❌"
+            print(f"   {found} {sym}")
+
+        # Test 7: Statistics
+        print("\n📊 Test 7: Statistics")
         stats = client.get_stats()
         print(f"   Total Requests: {stats['total_requests']}")
+        print(f"   Failed Requests: {stats['failed_requests']}")
         print(f"   Success Rate: {stats['success_rate']}%")
+        print(f"   Cache Stats: {stats['cache_stats']}")
 
         print("\n" + "=" * 70)
-        print("All tests completed!")
+        print("✅ All tests completed!")
         print("=" * 70)
 
     except MEXCClientError as e:
-        print(f"\nMEXC Client Error: {e}")
+        print(f"\n❌ MEXC Client Error: {e}")
 
     except Exception as e:
-        print(f"\nUnexpected Error: {e}")
+        print(f"\n❌ Unexpected Error: {e}")
+        import traceback
+        traceback.print_exc()
 
     finally:
         client.close()
