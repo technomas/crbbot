@@ -1,11 +1,11 @@
 """
 ==============================================================================
-Crypto Signal Bot - Market Data Manager (Fixed Version)
+Crypto Signal Bot - Market Data Manager
 ==============================================================================
 مدير بيانات السوق - يجمع البيانات من مصادر متعددة ويوحدها
 
 المصادر:
-1. MEXC API: OHLCV, Ticker, Order Book
+1. MEXC API: OHLCV, Ticker, Order Book (أطر أصلية: 15m, 1h, 4h, 1d, 1W)
 2. CoinGecko API: Market Cap, BTC Dominance
 3. Alternative.me: Fear & Greed Index
 4. Coinalyze: Open Interest, Funding Rate (بديل مجاني لـ CoinGlass)
@@ -16,7 +16,14 @@ Crypto Signal Bot - Market Data Manager (Fixed Version)
 - توحيدها في صيغة واحدة
 - التعامل مع فشل المصادر بشكل أنيق
 
-آخر تحديث: إصلاح Indentation في get_klines_all_timeframes
+الأطر الزمنية المستخدمة (جميعها أصلية على MEXC - لا تجميع):
+- 15m (15 دقيقة)
+- 1h (ساعة واحدة)
+- 4h (4 ساعات)
+- 1d (يومي)
+- 1W (أسبوعي) - Macro Trend
+
+آخر تحديث: المرحلة الرابعة (Native Timeframes + LIMIT_PER_TF)
 ==============================================================================
 """
 
@@ -56,16 +63,30 @@ class MarketDataManager:
         fg = manager.get_fear_greed_index()
     """
     
-    # الأطر الزمنية المطلوبة (أطر أصلية على MEXC فقط)
+    # الأطر الزمنية المطلوبة (جميعها أصلية على MEXC)
     REQUIRED_TIMEFRAMES = ["15m", "1h", "4h", "1d", "1W"]
-
-    # الحد الأدنى لعدد الشموع لكل إطار (1W يحتاج أقل)
+    
+    # الحد الأدنى لعدد الشموع المطلوب لكل إطار
+    # ملاحظة: 1W يحتاج عدداً أقل (100 أسبوع = سنتين تقريباً)
     MIN_CANDLES_PER_TF = {
         "15m": 200,
         "1h": 200,
         "4h": 200,
         "1d": 200,
-        "1W": 100,
+        "1W": 100,    # 100 أسبوع ≈ سنتين
+    }
+    
+    # الحد الأقصى لعدد الشموع المطلوب من MEXC لكل إطار
+    # ملاحظة: لا نطلب 500 شمعة لـ 1W لأن:
+    # - 500 أسبوع = 9.6 سنة
+    # - العملات الجديدة قد لا تتوفر لها هذه البيانات
+    # - قد يسبب مشاكل في الـ validator
+    LIMIT_PER_TF = {
+        "15m": 500,   # ≈ 5 أيام
+        "1h": 500,    # ≈ 20 يوم
+        "4h": 500,    # ≈ 83 يوم
+        "1d": 500,    # ≈ 1.4 سنة
+        "1W": 150,    # ≈ 2.9 سنة (كافي لـ EMA200 الأسبوعي)
     }
     
     # URLs للمصادر الخارجية
@@ -109,21 +130,34 @@ class MarketDataManager:
         limit: int = 500,
     ) -> Dict[str, List[List]]:
         """
-        جلب Klines لجميع الأطر الزمنية
+        جلب Klines لجميع الأطر الزمنية (أطر أصلية على MEXC)
         
         Args:
-            symbol: رمز العملة
-            limit: عدد الشموع لكل إطار (سيتم تعديله لـ 12h)
+            symbol: رمز العملة (مثل "BTCUSDT")
+            limit: الحد الأقصى الافتراضي لعدد الشموع (سيتم تعديله تلقائياً لـ 1W)
         
         Returns:
-            {"15m": [...], "1h": [...], "4h": [...], "12h": [...], "1d": [...]}
+            {
+                "15m": [[timestamp, open, high, low, close, volume], ...],
+                "1h": [...],
+                "4h": [...],
+                "1d": [...],
+                "1W": [...],
+            }
+        
+        Note:
+            - جميع الأطر أصلية على MEXC (لا تجميع)
+            - 1W يستخدم limit مخصص (150 شمعة) لتجنب مشاكل البيانات التاريخية
         """
         all_klines = {}
         
         for tf in self.REQUIRED_TIMEFRAMES:
             try:
+                # تحديد limit المخصص لكل إطار
+                tf_limit = self.LIMIT_PER_TF.get(tf, limit)
+                
                 # جلب Klines من MEXC (إطار أصلي، بدون تجميع)
-                klines = self.mexc.get_klines(symbol, tf, limit=limit)
+                klines = self.mexc.get_klines(symbol, tf, limit=tf_limit)
                 
                 # التحقق من الصحة مع حد أدنى مخصص لكل إطار
                 is_valid, errors = self.validator.validate_klines(
@@ -151,11 +185,14 @@ class MarketDataManager:
                 logger.error(f"❌ Unexpected error fetching {tf} for {symbol}: {e}")
                 all_klines[tf] = []
         
-        # ── إرجاع النتيجة بعد انتهاء الـ loop ──
+        # إرجاع النتيجة بعد انتهاء الـ loop
+        successful_tfs = sum(1 for v in all_klines.values() if v)
+        total_candles = sum(len(v) for v in all_klines.values())
+        
         logger.info(
             f"📊 Fetched klines for {symbol}: "
-            f"{sum(len(v) for v in all_klines.values())} total candles across "
-            f"{len([v for v in all_klines.values() if v])}/{len(self.REQUIRED_TIMEFRAMES)} timeframes"
+            f"{total_candles} total candles across "
+            f"{successful_tfs}/{len(self.REQUIRED_TIMEFRAMES)} timeframes"
         )
         
         return all_klines
@@ -180,7 +217,7 @@ class MarketDataManager:
             return None
     
     def get_spread(self, symbol: str) -> Optional[float]:
-        """جلب الـ Spread"""
+        """جلب الـ Spread (نسبة مئوية)"""
         return self.mexc.get_spread(symbol)
     
     # ─────────────────────────────────────────────────────────────────────
@@ -193,12 +230,16 @@ class MarketDataManager:
         
         Returns:
             {
-                "price": float,
-                "change_24h": float,
-                "change_4h": float,
-                "klines": {"4h": [...], "1d": [...]},
-                "dominance": float,
-                "dominance_change": float,
+                "price": float,               # السعر الحالي
+                "change_24h": float,          # التغيير خلال 24h (%)
+                "change_4h": float,           # التغيير خلال 4H الأخيرة (%)
+                "klines": {
+                    "4h": [...],              # شموع 4H
+                    "1d": [...],              # شموع يومية
+                    "1W": [...],              # شموع أسبوعية (للتحليل الأعمق)
+                },
+                "dominance": float,           # BTC Dominance (%)
+                "dominance_change": float,    # التغيير في Dominance
             }
         """
         btc_data = {
@@ -217,19 +258,23 @@ class MarketDataManager:
                 btc_data["price"] = float(ticker.get("lastPrice", 0))
                 btc_data["change_24h"] = float(ticker.get("priceChangePercent", 0))
             
-            # Klines لحساب change_4h
+            # Klines 4H لحساب change_4h
             klines_4h = self.mexc.get_klines("BTCUSDT", "4h", limit=2)
             if len(klines_4h) >= 2:
                 prev_close = klines_4h[-2][4]
                 curr_close = klines_4h[-1][4]
                 if prev_close > 0:
                     btc_data["change_4h"] = ((curr_close - prev_close) / prev_close) * 100
-            
             btc_data["klines"]["4h"] = klines_4h
             
             # Klines 1D
             klines_1d = self.mexc.get_klines("BTCUSDT", "1d", limit=2)
             btc_data["klines"]["1d"] = klines_1d
+            
+            # Klines 1W (للتحليل الأسبوعي)
+            # نطلب عدداً أقل لأن BTC موجود منذ سنوات طويلة
+            klines_1w = self.mexc.get_klines("BTCUSDT", "1W", limit=150)
+            btc_data["klines"]["1W"] = klines_1w
         
         except Exception as e:
             logger.error(f"❌ Failed to fetch BTC data: {e}")
@@ -243,7 +288,15 @@ class MarketDataManager:
         return btc_data
     
     def _get_btc_dominance(self) -> Optional[Dict[str, float]]:
-        """جلب BTC Dominance من CoinGecko"""
+        """
+        جلب BTC Dominance من CoinGecko
+        
+        Returns:
+            {
+                "dominance": float,       # النسبة المئوية
+                "change_24h": None,       # غير متوفر في CoinGecko
+            }
+        """
         cache_key = "btc_dominance"
         
         # فحص الـ cache
@@ -267,7 +320,7 @@ class MarketDataManager:
                         "change_24h": None,  # CoinGecko لا يوفر التغيير مباشرة
                     }
                     
-                    # تخزين في الـ cache
+                    # تخزين في الـ cache (5 دقائق)
                     self.cache.set(cache_key, result, ttl=CacheTTL.BTC_DOMINANCE)
                     
                     return result
@@ -287,7 +340,13 @@ class MarketDataManager:
         جلب Fear & Greed Index من Alternative.me
         
         Returns:
-            قيمة المؤشر (0-100) أو None
+            قيمة المؤشر (0-100) أو None في حالة الفشل
+        
+        Note:
+            0-24: Extreme Fear (خوف شديد)
+            25-49: Fear (خوف)
+            50-74: Greed (جشع)
+            75-100: Extreme Greed (جشع شديد)
         """
         cache_key = "fear_greed_index"
         
@@ -309,7 +368,7 @@ class MarketDataManager:
                 if "data" in data and len(data["data"]) > 0:
                     value = int(data["data"][0]["value"])
                     
-                    # تخزين في الـ cache
+                    # تخزين في الـ cache (ساعة واحدة)
                     self.cache.set(cache_key, value, ttl=CacheTTL.FEAR_GREED)
                     
                     logger.info(f"😊 Fear & Greed Index: {value}")
@@ -333,7 +392,11 @@ class MarketDataManager:
             symbol: رمز العملة بصيغة Coinalyze (مثل "BTCUSDT")
         
         Returns:
-            Open Interest أو None
+            Open Interest أو None في حالة الفشل
+        
+        Note:
+            - Coinalyze بديل مجاني لـ CoinGlass
+            - قد يفشل للعملات الصغيرة غير المتداولة في المشتقات
         """
         cache_key = f"oi:{symbol}"
         
@@ -358,13 +421,15 @@ class MarketDataManager:
                 if data and len(data) > 0:
                     oi_value = float(data[-1].get("oi", 0))
                     
-                    self.cache.set(cache_key, oi_value, ttl=300.0)  # 5 دقائق
+                    # تخزين في الـ cache (5 دقائق)
+                    self.cache.set(cache_key, oi_value, ttl=300.0)
                     
                     return oi_value
             
             return None
         
         except Exception as e:
+            # OI data غير حرجة، لذا نستخدم warning وليس error
             logger.warning(f"⚠️ Failed to fetch OI for {symbol}: {e}")
             return None
     
@@ -376,7 +441,11 @@ class MarketDataManager:
             symbol: رمز العملة
         
         Returns:
-            Funding Rate أو None
+            Funding Rate (قيمة عشرية مثل 0.0001 = 0.01%) أو None
+        
+        Note:
+            - Funding Rate سلبي = Shorts تدفع للـ Longs (إيجابي للإشارة)
+            - Funding Rate إيجابي مرتفع = تحذير من قمة محتملة
         """
         cache_key = f"funding:{symbol}"
         
@@ -399,6 +468,7 @@ class MarketDataManager:
                 if data and len(data) > 0:
                     funding_rate = float(data[-1].get("fundingRate", 0))
                     
+                    # تخزين في الـ cache (5 دقائق)
                     self.cache.set(cache_key, funding_rate, ttl=300.0)
                     
                     return funding_rate
@@ -421,7 +491,33 @@ class MarketDataManager:
             symbol: رمز العملة (مثل "BTCUSDT")
         
         Returns:
-            dict شامل بجميع البيانات
+            dict شامل بجميع البيانات:
+            {
+                "symbol": str,
+                "timestamp": str (ISO format),
+                "klines": {
+                    "15m": [...],
+                    "1h": [...],
+                    "4h": [...],
+                    "1d": [...],
+                    "1W": [...],
+                },
+                "ticker": {...},
+                "spread": float,
+                "btc": {
+                    "price": float,
+                    "change_24h": float,
+                    "change_4h": float,
+                    "klines": {...},
+                    "dominance": float,
+                    "dominance_change": float,
+                },
+                "fear_greed": int,
+                "open_interest": float,
+                "funding_rate": float,
+                "success": bool,
+                "errors": List[str],
+            }
         """
         logger.info(f"📡 Fetching full market data for {symbol}")
         
@@ -449,7 +545,7 @@ class MarketDataManager:
             "errors": [],
         }
         
-        # 1. Klines لجميع الأطر الزمنية
+        # 1. Klines لجميع الأطر الزمنية (أهم مصدر)
         try:
             data["klines"] = self.get_klines_all_timeframes(symbol)
         except Exception as e:
@@ -467,7 +563,7 @@ class MarketDataManager:
         except Exception as e:
             data["errors"].append(f"Spread error: {e}")
         
-        # 4. BTC Data
+        # 4. BTC Data (Filter)
         try:
             data["btc"] = self.get_btc_data()
         except Exception as e:
@@ -479,41 +575,97 @@ class MarketDataManager:
         except Exception as e:
             data["errors"].append(f"Fear & Greed error: {e}")
         
-        # 6. Open Interest
+        # 6. Open Interest (غير حرج - قد يفشل للعملات الصغيرة)
         try:
             data["open_interest"] = self.get_open_interest(symbol)
         except Exception as e:
             data["errors"].append(f"OI error: {e}")
         
-        # 7. Funding Rate
+        # 7. Funding Rate (غير حرج)
         try:
             data["funding_rate"] = self.get_funding_rate(symbol)
         except Exception as e:
             data["errors"].append(f"Funding error: {e}")
         
         # تحديد حالة النجاح
+        # نسمح بخطأين كحد أقصى (OI و Funding قد يفشلان للعملات الصغيرة)
         if data["errors"]:
-            data["success"] = len(data["errors"]) < 3  # نسمح بخطأين كحد أقصى
+            data["success"] = len(data["errors"]) < 3
+        
+        # فحص حرج: إذا فشل جلب klines، فهذا خطأ كبير
+        if not data["klines"]:
+            data["success"] = False
+            data["errors"].append("CRITICAL: No klines data retrieved")
         
         logger.info(
             f"✅ Market data fetched for {symbol}: "
             f"{len(data['klines'])} timeframes, "
-            f"{len(data['errors'])} error(s)"
+            f"{len(data['errors'])} error(s), "
+            f"success={data['success']}"
         )
         
         return data
+    
+    # ─────────────────────────────────────────────────────────────────────
+    # Utility Methods
+    # ─────────────────────────────────────────────────────────────────────
+    
+    def get_all_symbols(self) -> List[str]:
+        """
+        جلب جميع العملات المتاحة من MEXC (أزواج USDT النشطة)
+        
+        Returns:
+            قائمة بالرموز مثل ["BTCUSDT", "ETHUSDT", ...]
+        """
+        return self.mexc.get_all_symbols()
+    
+    def filter_symbols_by_volume(
+        self,
+        symbols: List[str],
+        min_volume_usd: float = 2_000_000,
+    ) -> List[str]:
+        """
+        تصفية العملات حسب حجم التداول خلال 24h
+        
+        Args:
+            symbols: قائمة الرموز
+            min_volume_usd: الحد الأدنى لحجم التداول بالـ USDT
+        
+        Returns:
+            قائمة العملات المفلترة
+        """
+        filtered = []
+        
+        for symbol in symbols:
+            try:
+                ticker = self.mexc.get_ticker_24h(symbol, use_cache=True)
+                if isinstance(ticker, dict):
+                    quote_volume = float(ticker.get("quoteVolume", 0))
+                    if quote_volume >= min_volume_usd:
+                        filtered.append(symbol)
+            except Exception as e:
+                logger.debug(f"Failed to check volume for {symbol}: {e}")
+                continue
+        
+        logger.info(
+            f"🔍 Filtered {len(filtered)}/{len(symbols)} symbols "
+            f"by volume >= ${min_volume_usd:,.0f}"
+        )
+        
+        return filtered
     
     # ─────────────────────────────────────────────────────────────────────
     # Cleanup
     # ─────────────────────────────────────────────────────────────────────
     
     def close(self) -> None:
-        """إغلاق جميع الجلسات"""
+        """إغلاق جميع الجلسات (MEXC + external HTTP session)"""
         self.mexc.close()
         self.session.close()
         logger.info("📡 MarketDataManager closed")
     
     def __enter__(self):
+        """دعم استخدام with statement"""
         return self
     
     def __exit__(self, exc_type, exc_val, exc_tb):
@@ -531,7 +683,7 @@ if __name__ == "__main__":
     )
     
     print("=" * 70)
-    print("📡 Market Data Manager - Test (Fixed Version)")
+    print("📡 Market Data Manager - Test (Native Timeframes)")
     print("=" * 70)
     
     manager = MarketDataManager()
@@ -540,27 +692,61 @@ if __name__ == "__main__":
         # Test 1: Fear & Greed Index
         print("\n📊 Test 1: Fear & Greed Index")
         fg = manager.get_fear_greed_index()
-        print(f"   Fear & Greed: {fg}")
+        if fg is not None:
+            sentiment = ""
+            if fg < 25:
+                sentiment = "😨 Extreme Fear"
+            elif fg < 50:
+                sentiment = "😟 Fear"
+            elif fg < 75:
+                sentiment = "🙂 Greed"
+            else:
+                sentiment = "🤑 Extreme Greed"
+            print(f"   Fear & Greed: {fg} ({sentiment})")
+        else:
+            print("   Fear & Greed: N/A")
         
         # Test 2: BTC Data
         print("\n📊 Test 2: BTC Data")
         btc = manager.get_btc_data()
         print(f"   BTC Price: ${btc['price']:,.2f}" if btc['price'] else "   BTC Price: N/A")
         print(f"   BTC 24h Change: {btc['change_24h']:+.2f}%" if btc['change_24h'] else "   BTC 24h Change: N/A")
+        print(f"   BTC 4h Change: {btc['change_4h']:+.2f}%" if btc['change_4h'] else "   BTC 4h Change: N/A")
         print(f"   BTC Dominance: {btc['dominance']:.1f}%" if btc['dominance'] else "   BTC Dominance: N/A")
+        
+        # عرض عدد شموع BTC
+        if btc['klines']:
+            for tf, klines in btc['klines'].items():
+                if klines:
+                    print(f"   BTC {tf}: {len(klines)} candles")
         
         # Test 3: Full Market Data for BTC
         print("\n📊 Test 3: Full Market Data (BTC/USDT)")
         data = manager.get_full_market_data("BTCUSDT")
         
         print(f"   Symbol: {data['symbol']}")
+        print(f"   Timestamp: {data['timestamp']}")
         print(f"   Timeframes fetched: {list(data['klines'].keys())}")
         print(f"   Fear & Greed: {data['fear_greed']}")
+        print(f"   Spread: {data['spread']:.4f}%" if data['spread'] else "   Spread: N/A")
+        print(f"   Open Interest: {data['open_interest']}" if data['open_interest'] else "   Open Interest: N/A")
+        print(f"   Funding Rate: {data['funding_rate']}" if data['funding_rate'] else "   Funding Rate: N/A")
         print(f"   Errors: {data['errors'] if data['errors'] else 'None'}")
         print(f"   Success: {data['success']}")
         
         # عرض عدد الشموع لكل إطار
+        print("\n   Klines per timeframe:")
         for tf, klines in data['klines'].items():
+            status = "✅" if klines else "❌"
+            print(f"   {status} {tf}: {len(klines)} candles")
+        
+        # Test 4: Alternative Coin (ETH)
+        print("\n📊 Test 4: Full Market Data (ETH/USDT)")
+        eth_data = manager.get_full_market_data("ETHUSDT")
+        print(f"   Symbol: {eth_data['symbol']}")
+        print(f"   Timeframes: {list(eth_data['klines'].keys())}")
+        print(f"   Success: {eth_data['success']}")
+        for tf, klines in eth_data['klines'].items():
             print(f"   {tf}: {len(klines)} candles")
         
         print("\n" + "=" * 70)
