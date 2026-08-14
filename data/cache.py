@@ -210,8 +210,8 @@ class CacheTTL:
     KLINES_15M = 60.0       # 1 دقيقة
     KLINES_1H = 120.0       # 2 دقيقة
     KLINES_4H = 300.0       # 5 دقائق
-    KLINES_12H = 600.0      # 10 دقائق
     KLINES_1D = 900.0       # 15 دقيقة
+    KLINES_1W = 3600.0      # ساعة واحدة
     
     # Ticker 24h
     TICKER_24H = 30.0       # 30 ثانية
