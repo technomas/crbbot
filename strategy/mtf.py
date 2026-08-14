@@ -825,16 +825,20 @@ class SetupQualityDetector:
         """
         reasons = []
         
+        trend_1w = trends.get("1W", TimeframeTrend.UNKNOWN)
         trend_1d = trends.get("1d", TimeframeTrend.UNKNOWN)
-        trend_12h = trends.get("12h", TimeframeTrend.UNKNOWN)
         trend_4h = trends.get("4h", TimeframeTrend.UNKNOWN)
         trend_1h = trends.get("1h", TimeframeTrend.UNKNOWN)
         trend_15m = trends.get("15m", TimeframeTrend.UNKNOWN)
         
         # ── فحص Gold Setup ──
+        # 1W UNKNOWN أو NEUTRAL مقبول (عملات حديثة الإدراج)
+        macro_ok = trend_1w.is_bullish or trend_1w in (
+            TimeframeTrend.NEUTRAL, TimeframeTrend.UNKNOWN
+        )
         higher_tfs_bullish = (
+            macro_ok and
             trend_1d.is_bullish and
-            trend_12h.is_bullish and
             trend_4h.is_bullish
         )
         
