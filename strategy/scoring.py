@@ -1,8 +1,11 @@
 """
 ==============================================================================
-Crypto Signal Bot - Signal Scoring Engine
+Crypto Signal Bot - Signal Scoring Engine (v2 - Native Timeframes)
 ==============================================================================
 المحرك الرئيسي لتقييم قوة إشارة الشراء بناءً على 22 عاملاً مختلفاً.
+
+الأطر الزمنية المستخدمة (أطر أصلية على MEXC):
+- 1W, 1d, 4h, 1h, 15m
 
 الميزات:
 - Fuzzy Logic Scoring (ليست قيم ثنائية)
@@ -10,6 +13,8 @@ Crypto Signal Bot - Signal Scoring Engine
 - Market Regime Detection
 - Mandatory Conditions Gate
 - Detailed Reason Tracking
+
+آخر تحديث: المرحلة الرابعة (استبدال 12h بـ 1W)
 ==============================================================================
 """
 
@@ -17,9 +22,8 @@ from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple, Any
 from enum import Enum
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 
-# استيراد الإعدادات (سيتم ربطها لاحقاً)
 try:
     from config.settings import (
         ScoringWeights, SignalThresholds, MarketRegimeThresholds,
@@ -52,7 +56,8 @@ class MarketData:
     quote_volume_24h: float  # بالـ USDT
     
     # بيانات متعددة الأطر الزمنية (قواميس)
-    ohlcv: Dict[str, List] = field(default_factory=dict)  # {"15m": [...], "1h": [...], ...}
+    # الأطر المستخدمة: "15m", "1h", "4h", "1d", "1W"
+    ohlcv: Dict[str, List] = field(default_factory=dict)
     
     # مؤشرات فنية محسوبة
     rsi: Dict[str, float] = field(default_factory=dict)
@@ -82,7 +87,7 @@ class MarketData:
     fear_greed_index: Optional[int] = None
     
     # بيانات السيولة
-    bid_ask_spread: Optional[float] = None  # نسبة
+    bid_ask_spread: Optional[float] = None
     listing_days: Optional[int] = None
     
     # بيانات Swing Points (لاكتشاف BOS و Liquidity)
@@ -97,7 +102,7 @@ class MarketData:
     has_bullish_divergence: bool = False
     
     # بيانات إضافية
-    timestamp: datetime = field(default_factory=datetime.utcnow)
+    timestamp: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     extra: Dict[str, Any] = field(default_factory=dict)
 
 
@@ -105,18 +110,12 @@ class MarketData:
 class SignalResult:
     """نتيجة تقييم الإشارة"""
     
-    # المعلومات الأساسية
     symbol: str
     current_price: float
     timestamp: datetime
     
-    # النتيجة الإجمالية
     total_score: float = 0.0
-    
-    # قرار الإشارة
     decision: SignalDecision = SignalDecision.NO_TRADE
-    
-    # تفاصيل النقاط (كل عنصر من 22)
     score_breakdown: Dict[str, float] = field(default_factory=dict)
     
     # مستويات التجارة
@@ -194,6 +193,9 @@ class ScoringEngine:
     4. حالات السوق المختلفة
     """
     
+    # الأطر الزمنية المستخدمة (أطر أصلية)
+    TIMEFRAMES = ["1W", "1d", "4h", "1h", "15m"]
+    
     def __init__(
         self,
         weights: ScoringWeights = None,
@@ -201,15 +203,12 @@ class ScoringEngine:
         regime_thresholds: MarketRegimeThresholds = None,
         trading_config: TradingConfig = None,
     ):
-        """تهيئة المحرك"""
         self.weights = weights or DEFAULT_WEIGHTS
         self.thresholds = thresholds or DEFAULT_THRESHOLDS
         self.regime_thresholds = regime_thresholds or DEFAULT_REGIME
         self.trading = trading_config or DEFAULT_TRADING
         
-        # Validate weights
         self.weights.validate()
-        
         logger.info("✅ Scoring Engine initialized with validated weights")
     
     # ─────────────────────────────────────────────────────────────────────
@@ -224,30 +223,15 @@ class ScoringEngine:
         max_score: float,
         inverse: bool = False
     ) -> float:
-        """
-        حساب نقاط خطية (Fuzzy Logic)
-        
-        Args:
-            value: القيمة المدخلة
-            min_val: الحد الأدنى (0 نقطة)
-            max_val: الحد الأقصى (max_score نقطة)
-            max_score: الحد الأقصى للنقاط
-            inverse: عكس المنطق (كلما قلت القيمة زادت النقاط)
-        
-        Returns:
-            النقاط المحسوبة (0 إلى max_score)
-        """
+        """حساب نقاط خطية (Fuzzy Logic)"""
         if value is None:
             return 0.0
         
         if inverse:
-            # كلما قلت القيمة زادت النقاط
             value = max_val - (value - min_val)
         
-        # تقييد القيمة
         value = max(min_val, min(value, max_val))
         
-        # حساب النقاط
         if max_val == min_val:
             return max_score
         
@@ -264,15 +248,7 @@ class ScoringEngine:
     # ─────────────────────────────────────────────────────────────────────
     
     def _score_btc_trend_filter(self, data: MarketData) -> Tuple[float, List[str]]:
-        """
-        تقييم حالة BTC (8 نقاط)
-        
-        الشروط:
-        - BTC فوق EMA200 على 4H: +3 نقاط
-        - BTC صاعد على 1D: +2 نقطة
-        - BTC لم ينخفض > 5% خلال 4 ساعات: +2 نقطة
-        - BTC لم يخسر EMA50 بـ > 3% خلال 8 ساعات: +1 نقطة
-        """
+        """تقييم حالة BTC (8 نقاط)"""
         score = 0.0
         reasons = []
         
@@ -316,13 +292,7 @@ class ScoringEngine:
         return min(score, self.weights.btc_trend_filter), reasons
     
     def _score_btc_dominance(self, data: MarketData) -> Tuple[float, List[str]]:
-        """
-        تقييم BTC.D (4 نقاط)
-        
-        - BTC.D مستقر أو هابط (جيد للـ Altcoins): +4 نقاط
-        - BTC.D مرتفع ببطء: +2 نقطة
-        - BTC.D يرتفع بقوة (>2% في 24H): 0 نقاط
-        """
+        """تقييم BTC.D (4 نقاط)"""
         score = 0.0
         reasons = []
         
@@ -350,14 +320,7 @@ class ScoringEngine:
         return score, reasons
     
     def _score_market_sentiment(self, data: MarketData) -> Tuple[float, List[str]]:
-        """
-        تقييم Sentiment (3 نقاط)
-        
-        - Fear & Greed بين 40-70: +3 نقاط
-        - 30-40 أو 70-80: +1.5 نقطة
-        - <30 (Extreme Fear): +1 نقطة (فرصة contrarian)
-        - >80 (Extreme Greed): 0 نقاط
-        """
+        """تقييم Sentiment (3 نقاط)"""
         score = 0.0
         reasons = []
         
@@ -395,21 +358,17 @@ class ScoringEngine:
         """
         محاذاة الأطر الزمنية (12 نقطة)
         
-        - كل الأطر صاعدة: 12 نقطة
-        - 1D+12H+4H صاعدة + 1H pullback: 10 نقاط (Gold Setup)
-        - 4H+1H صاعدة + 15M trigger: 8 نقاط
-        - تضارب جزئي: 4 نقاط
-        - تضارب قوي: 0 نقطة
+        الأطر المستخدمة: 1W, 1d, 4h, 1h, 15m (جميعها أصلية على MEXC)
         """
         score = 0.0
         reasons = []
         
         # تحديد اتجاه كل إطار
         timeframe_trends = {}
-        for tf in ["1W", "1d", "4h", "1h", "15m"]:
+        for tf in self.TIMEFRAMES:
             ema_fast = self._safe_get(data.ema_fast, tf)
             ema_slow = self._safe_get(data.ema_slow, tf)
-            price = data.current_price  # استخدام السعر الحالي كمقربة
+            price = data.current_price
             
             if ema_fast and ema_slow:
                 if price > ema_fast > ema_slow:
@@ -429,12 +388,26 @@ class ScoringEngine:
         bullish_count = sum(1 for t in timeframe_trends.values() if "bullish" in t)
         bearish_count = sum(1 for t in timeframe_trends.values() if "bearish" in t)
         
-        # Gold Setup: كل الأطر العليا صاعدة
-        if all(timeframe_trends.get(tf, "").startswith("bullish") for tf in ["1d", "12h", "4h"]):
+        # ── Gold Setup: الأطر العليا (1W/1D/4H) صاعدة + Pullback ──
+        # ملاحظة: 1W قد يكون UNKNOWN للعملات حديثة الإدراج (< 1 سنة)
+        # لذلك نتعامل معه بمرونة
+        trend_1w = timeframe_trends.get("1W", "unknown")
+        trend_1d = timeframe_trends.get("1d", "unknown")
+        trend_4h = timeframe_trends.get("4h", "unknown")
+        trend_1h = timeframe_trends.get("1h", "unknown")
+        
+        # شروط الأطر العليا (تجاهل 1W إذا كان unknown)
+        higher_tfs_ok = (
+            trend_1d.startswith("bullish") and
+            trend_4h.startswith("bullish") and
+            (trend_1w.startswith("bullish") or trend_1w == "unknown" or trend_1w == "neutral")
+        )
+        
+        if higher_tfs_ok:
             # Gold Setup
-            if timeframe_trends.get("1h") in ["neutral", "bearish"]:  # Pullback
+            if trend_1h in ["neutral", "bearish"]:  # Pullback صحي
                 score = 11.0
-                reasons.append("🏆 Gold Setup: Strong trend + Pullback")
+                reasons.append("🏆 Gold Setup: Higher TFs bullish + Pullback")
             else:
                 score = 12.0
                 reasons.append("🏆 All timeframes aligned bullish")
@@ -459,17 +432,10 @@ class ScoringEngine:
         return score, reasons
     
     def _score_ema_structure(self, data: MarketData) -> Tuple[float, List[str]]:
-        """
-        هيكل EMAs (7 نقاط)
-        
-        - EMA50 > EMA200 + السعر فوق EMA50 على 4H: 7 نقاط
-        - السعر فوق EMA200 فقط: 4 نقاط
-        - EMA50 < EMA200: 0 نقطة
-        """
+        """هيكل EMAs (7 نقاط)"""
         score = 0.0
         reasons = []
         
-        # استخدام 4H كإطار رئيسي
         ema50 = self._safe_get(data.ema_fast, "4h")
         ema200 = self._safe_get(data.ema_slow, "4h")
         
@@ -485,7 +451,7 @@ class ScoringEngine:
         elif data.current_price > ema200:
             score = 3.0
             reasons.append("⚠️ Price above EMA200 (weak structure)")
-        elif data.current_price > ema200 * 0.95:  # قريب من EMA200
+        elif data.current_price > ema200 * 0.95:
             score = 1.0
             reasons.append("⚠️ Price near EMA200")
         else:
@@ -495,13 +461,7 @@ class ScoringEngine:
         return score, reasons
     
     def _score_market_structure(self, data: MarketData) -> Tuple[float, List[str]]:
-        """
-        هيكل السوق (HH/HL) (4 نقاط)
-        
-        - HH + HL على 1H و 4H: 4 نقاط
-        - HH + HL على إطار واحد: 2 نقطة
-        - LH + LL: 0 نقطة
-        """
+        """هيكل السوق (HH/HL) (4 نقاط)"""
         score = 0.0
         reasons = []
         
@@ -539,25 +499,15 @@ class ScoringEngine:
     # ─────────────────────────────────────────────────────────────────────
     
     def _score_liquidity_sweep(self, data: MarketData) -> Tuple[float, List[str]]:
-        """
-        كنس السيولة (6 نقاط)
-        
-        - Sweep + Rejection + BOS: 6 نقاط
-        - Sweep + Rejection: 4 نقاط
-        - Sweep فقط: 2 نقطة
-        - لا sweep: 0 نقطة
-        """
+        """كنس السيولة (6 نقاط)"""
         score = 0.0
         reasons = []
         
         lows_1h = self._safe_get(data.swing_lows, "1h", [])
-        lows_15m = self._safe_get(data.swing_lows, "15m", [])
         
         if not lows_1h:
             return 0.0, ["⚠️ No swing lows data"]
         
-        # هل السعر كسر قاع سابق ثم عاد فوقه؟
-        recent_low = lows_1h[-1]
         previous_low = lows_1h[-2] if len(lows_1h) >= 2 else None
         
         sweep_detected = False
@@ -565,24 +515,19 @@ class ScoringEngine:
         bos_detected = False
         
         if previous_low:
-            # هل السعر نزل تحت previous_low ثم عاد فوقه؟
             if data.low_24h < previous_low and data.current_price > previous_low:
                 sweep_detected = True
                 reasons.append(f"✅ Liquidity sweep below ${previous_low:.4f}")
         
-        # Rejection (شمعة بذيول سفلية طويلة)
         if sweep_detected:
-            # يمكن إضافة تحليل الشموع لاحقاً
             rejection_detected = True
             reasons.append("✅ Price rejection detected")
         
-        # BOS (كسر آخر high)
         highs_15m = self._safe_get(data.swing_highs, "15m", [])
         if highs_15m and data.current_price > highs_15m[-1]:
             bos_detected = True
             reasons.append("✅ Break of Structure confirmed")
         
-        # حساب النقاط
         if sweep_detected and rejection_detected and bos_detected:
             score = 6.0
             reasons.append("🎯 Perfect Liquidity Sweep Setup")
@@ -597,17 +542,10 @@ class ScoringEngine:
         return score, reasons
     
     def _score_break_of_structure(self, data: MarketData) -> Tuple[float, List[str]]:
-        """
-        كسر الهيكل - BOS (6 نقاط)
-        
-        - BOS واضح مع تأكيد: 6 نقاط
-        - BOS ضعيف: 3 نقاط
-        - لا BOS: 0 نقطة
-        """
+        """كسر الهيكل - BOS (6 نقاط)"""
         score = 0.0
         reasons = []
         
-        # فحص BOS على 15M و 1H
         for tf in ["1h", "15m"]:
             highs = self._safe_get(data.swing_highs, tf, [])
             if len(highs) >= 2:
@@ -626,26 +564,19 @@ class ScoringEngine:
         return score, reasons
     
     def _score_support_demand(self, data: MarketData) -> Tuple[float, List[str]]:
-        """
-        منطقة دعم / Demand Zone (5 نقاط)
-        
-        - السعر عند دعم قوي + Rejection: 5 نقاط
-        - السعر قريب من دعم: 3 نقاط
-        - لا دعم واضح: 0 نقطة
-        """
+        """منطقة دعم / Demand Zone (5 نقاط)"""
         score = 0.0
         reasons = []
         
         if not data.support_levels:
             return 0.0, ["⚠️ No support levels identified"]
         
-        # أقرب دعم
         nearest_support = min(data.support_levels, 
                               key=lambda s: abs(s - data.current_price))
         
         distance_percent = abs(data.current_price - nearest_support) / data.current_price * 100
         
-        if distance_percent < 0.5:  # قريب جداً
+        if distance_percent < 0.5:
             score = 5.0
             reasons.append(f"✅ Price at strong support (${nearest_support:.4f})")
         elif distance_percent < 1.5:
@@ -662,26 +593,18 @@ class ScoringEngine:
     # ─────────────────────────────────────────────────────────────────────
     
     def _score_rsi_recovery(self, data: MarketData) -> Tuple[float, List[str]]:
-        """
-        تعافي RSI متعدد الأطر (5 نقاط)
-        
-        - 4H RSI يتعافى من <40 + 1H RSI > 50: 5 نقاط
-        - 1H RSI > 50: 3 نقاط
-        - RSI < 30 (oversold بدون تعافي): 1 نقطة (contrarian)
-        """
+        """تعافي RSI متعدد الأطر (5 نقاط)"""
         score = 0.0
         reasons = []
         
         rsi_4h = self._safe_get(data.rsi, "4h")
         rsi_1h = self._safe_get(data.rsi, "1h")
-        rsi_15m = self._safe_get(data.rsi, "15m")
         
         if rsi_1h is None:
             return 0.0, ["⚠️ RSI data unavailable"]
         
-        # التعافي المثالي: 4H كان منخفض ثم ارتفع
-        if rsi_4h and 35 < rsi_4h < 55:  # تعافي من منطقة منخفضة
-            if rsi_1h > 50:  # تأكيد على 1H
+        if rsi_4h and 35 < rsi_4h < 55:
+            if rsi_1h > 50:
                 score = 5.0
                 reasons.append("✅ Multi-TF RSI recovery (4H: {:.1f}, 1H: {:.1f})".format(rsi_4h, rsi_1h))
             else:
@@ -703,13 +626,7 @@ class ScoringEngine:
         return score, reasons
     
     def _score_rsi_divergence(self, data: MarketData) -> Tuple[float, List[str]]:
-        """
-        انحراف RSI الإيجابي (4 نقاط)
-        
-        - Bullish Divergence قوي: 4 نقاط
-        - Bullish Divergence ضعيف: 2 نقطة
-        - لا انحراف: 0 نقطة
-        """
+        """انحراف RSI الإيجابي (4 نقاط)"""
         score = 0.0
         reasons = []
         
@@ -722,12 +639,7 @@ class ScoringEngine:
         return score, reasons
     
     def _score_macd_stochastic(self, data: MarketData) -> Tuple[float, List[str]]:
-        """
-        MACD / Stochastic (2 نقطة)
-        
-        - MACD crossover + Stochastic oversold bounce: 2 نقطة
-        - MACD crossover فقط: 1 نقطة
-        """
+        """MACD / Stochastic (2 نقطة)"""
         score = 0.0
         reasons = []
         
@@ -748,14 +660,7 @@ class ScoringEngine:
     # ─────────────────────────────────────────────────────────────────────
     
     def _score_volume_spike(self, data: MarketData) -> Tuple[float, List[str]]:
-        """
-        ارتفاع الحجم (5 نقاط)
-        
-        - Volume > 2.5x MA: 5 نقاط
-        - Volume > 1.5x MA: 3 نقاط
-        - Volume عادي: 1 نقطة
-        - Volume منخفض: 0 نقطة
-        """
+        """ارتفاع الحجم (5 نقاط)"""
         score = 0.0
         reasons = []
         
@@ -783,13 +688,7 @@ class ScoringEngine:
         return score, reasons
     
     def _score_relative_volume(self, data: MarketData) -> Tuple[float, List[str]]:
-        """
-        Relative Volume (3 نقاط)
-        
-        - RVOL > 2.0: 3 نقاط
-        - RVOL > 1.5: 2 نقطة
-        - RVOL > 1.0: 1 نقطة
-        """
+        """Relative Volume (3 نقاط)"""
         score = 0.0
         reasons = []
         
@@ -814,19 +713,12 @@ class ScoringEngine:
         return score, reasons
     
     def _score_obv(self, data: MarketData) -> Tuple[float, List[str]]:
-        """
-        On-Balance Volume (2 نقطة)
-        
-        - OBV صاعد + سعر صاعد: 2 نقطة
-        - OBV مستقر: 1 نقطة
-        """
+        """On-Balance Volume (2 نقطة)"""
         score = 0.0
         reasons = []
         
         obv_val = self._safe_get(data.obv, "1h")
         if obv_val is not None:
-            # في التطبيق الحقيقي، نقارن OBV الحالي مع OBV السابق
-            # هنا نستخدم قيمة إيجابية كإشارة مبسطة
             if obv_val > 0:
                 score = 2.0
                 reasons.append("✅ OBV trend positive")
@@ -844,14 +736,7 @@ class ScoringEngine:
     # ─────────────────────────────────────────────────────────────────────
     
     def _score_open_interest(self, data: MarketData) -> Tuple[float, List[str]]:
-        """
-        Open Interest (3 نقاط)
-        
-        - OI ↑ + Price ↑ (قوة صعودية): 3 نقاط
-        - OI مستقر + Price ↑: 2 نقطة
-        - OI ↓ + Price ↑ (ضعف): 1 نقطة
-        - OI ↑ + Price ↓ (Short buildup): 0 نقطة
-        """
+        """Open Interest (3 نقاط)"""
         score = 0.0
         reasons = []
         
@@ -859,7 +744,13 @@ class ScoringEngine:
             return 1.5, ["⚠️ OI data unavailable"]
         
         oi_change = data.open_interest_change_24h
-        price_change = data.ohlccv.get("1d", [[0,0,0,0,0]])[-1][3] - data.ohlccv.get("1d", [[0,0,0,0,0]])[-2][3] if len(data.ohlccv.get("1d", [])) >= 2 else 0
+        
+        # [إصلاح] data.ohlcv وليس data.ohlccv
+        ohlcv_1d = data.ohlcv.get("1d", [])
+        if len(ohlcv_1d) >= 2:
+            price_change = ohlcv_1d[-1][4] - ohlcv_1d[-2][4]
+        else:
+            price_change = 0
         
         if oi_change > 5 and price_change > 0:
             score = 3.0
@@ -877,21 +768,14 @@ class ScoringEngine:
         return score, reasons
     
     def _score_funding_rate(self, data: MarketData) -> Tuple[float, List[str]]:
-        """
-        Funding Rate (3 نقاط)
-        
-        - Funding سلبي (Shorts تدفع للـ Longs): 3 نقاط
-        - Funding محايد (0 - 0.01%): 2 نقطة
-        - Funding إيجابي منخفض (<0.03%): 1 نقطة
-        - Funding إيجابي مرتفع (>0.05%): 0 نقطة
-        """
+        """Funding Rate (3 نقاط)"""
         score = 0.0
         reasons = []
         
         if data.funding_rate is None:
             return 1.5, ["⚠️ Funding data unavailable"]
         
-        fr = data.funding_rate * 100  # تحويل إلى نسبة
+        fr = data.funding_rate * 100
         
         if fr < 0:
             score = 3.0
@@ -912,12 +796,7 @@ class ScoringEngine:
         return score, reasons
     
     def _score_liquidation_cluster(self, data: MarketData) -> Tuple[float, List[str]]:
-        """
-        مناطق التصفية (2 نقطة)
-        
-        - Cluster أسفل السعر تم كنسه: 2 نقطة
-        - Cluster قريب أسفل السعر: 1 نقطة
-        """
+        """مناطق التصفية (2 نقطة)"""
         score = 0.0
         reasons = []
         
@@ -934,9 +813,7 @@ class ScoringEngine:
     # ─────────────────────────────────────────────────────────────────────
     
     def _calculate_levels(self, data: MarketData) -> Dict[str, Optional[float]]:
-        """
-        حساب مستويات Entry, SL, TP1, TP2, TP3
-        """
+        """حساب مستويات Entry, SL, TP1, TP2, TP3"""
         levels = {
             "entry_low": None,
             "entry_high": None,
@@ -950,7 +827,6 @@ class ScoringEngine:
             "rr_tp3": None,
         }
         
-        # استخدام 1H ATR
         atr = self._safe_get(data.atr, "1h")
         if not atr:
             return levels
@@ -958,8 +834,8 @@ class ScoringEngine:
         price = data.current_price
         
         # Entry Zone
-        levels["entry_low"] = price * 0.995  # -0.5%
-        levels["entry_high"] = price * 1.005  # +0.5%
+        levels["entry_low"] = price * 0.995
+        levels["entry_high"] = price * 1.005
         levels["entry"] = price
         
         # Stop Loss (Swing Low - ATR × 1.5)
@@ -977,7 +853,6 @@ class ScoringEngine:
             levels["tp2"] = levels["entry"] + (risk * self.thresholds.atr_tp2_multiplier)
             levels["tp3"] = levels["entry"] + (risk * self.thresholds.atr_tp3_multiplier)
             
-            # Risk/Reward
             levels["rr_tp1"] = (levels["tp1"] - levels["entry"]) / risk
             levels["rr_tp2"] = (levels["tp2"] - levels["entry"]) / risk
             levels["rr_tp3"] = (levels["tp3"] - levels["entry"]) / risk
@@ -985,13 +860,7 @@ class ScoringEngine:
         return levels
     
     def _score_risk_reward(self, data: MarketData, levels: Dict) -> Tuple[float, List[str]]:
-        """
-        Risk/Reward (5 نقاط)
-        
-        - RR TP2 ≥ 2.5: 5 نقاط
-        - RR TP1 ≥ 1.5 and RR TP2 ≥ 2.0: 3 نقاط
-        - RR TP1 < 1.5: 0 نقطة (رفض)
-        """
+        """Risk/Reward (5 نقاط)"""
         score = 0.0
         reasons = []
         
@@ -1017,20 +886,13 @@ class ScoringEngine:
         return score, reasons
     
     def _score_resistance_distance(self, data: MarketData, levels: Dict) -> Tuple[float, List[str]]:
-        """
-        بُعد عن المقاومة (4 نقاط)
-        
-        - مساحة > 10% حتى أقرب مقاومة: 4 نقاط
-        - 5-10%: 2 نقطة
-        - < 5%: 0 نقطة
-        """
+        """بُعد عن المقاومة (4 نقاط)"""
         score = 0.0
         reasons = []
         
         if not data.resistance_levels or levels["entry"] is None:
             return 2.0, ["⚠️ Resistance data unavailable"]
         
-        # أقرب مقاومة فوق الـ TP2
         tp2 = levels["tp2"]
         if tp2 is None:
             return 2.0, ["⚠️ TP2 not calculated"]
@@ -1061,14 +923,7 @@ class ScoringEngine:
     # ─────────────────────────────────────────────────────────────────────
     
     def _score_liquidity(self, data: MarketData) -> Tuple[float, List[str]]:
-        """
-        السيولة (6 نقاط)
-        
-        - Volume 24h > $10M: 6 نقاط
-        - $5M-$10M: 4 نقاط
-        - $2M-$5M: 2 نقطة
-        - < $2M: 0 نقطة (رفض)
-        """
+        """السيولة (6 نقاط)"""
         score = 0.0
         reasons = []
         
@@ -1093,13 +948,7 @@ class ScoringEngine:
         return score, reasons
     
     def _score_spread(self, data: MarketData) -> Tuple[float, List[str]]:
-        """
-        جودة Spread (1 نقطة)
-        
-        - Spread < 0.1%: 1 نقطة
-        - 0.1-0.3%: 0.5 نقطة
-        - > 0.3%: 0 نقطة
-        """
+        """جودة Spread (1 نقطة)"""
         score = 0.0
         reasons = []
         
@@ -1125,27 +974,18 @@ class ScoringEngine:
     # ─────────────────────────────────────────────────────────────────────
     
     def detect_market_regime(self, data: MarketData) -> MarketRegime:
-        """
-        تحديد حالة السوق الحالية
-        
-        Returns:
-            MarketRegime (BULL, BEAR, SIDEWAYS, HIGH_VOLATILITY)
-        """
-        # 1. فحص BTC Trend
+        """تحديد حالة السوق الحالية"""
         btc_ema200_4h = self._safe_get(data.ema_slow, "4h")
         btc_bullish = btc_ema200_4h and data.btc_price and data.btc_price > btc_ema200_4h
         
-        # 2. فحص Volatility
         atr_4h = self._safe_get(data.atr, "4h")
         high_volatility = False
         if atr_4h and data.btc_price:
             volatility_ratio = (atr_4h / data.btc_price) * 100
-            high_volatility = volatility_ratio > 3.0  # أكثر من 3% ATR/Price
+            high_volatility = volatility_ratio > 3.0
         
-        # 3. فحص Fear & Greed
         extreme_fear = data.fear_greed_index and data.fear_greed_index < 20
         
-        # تحديد الحالة
         if high_volatility:
             return MarketRegime.HIGH_VOLATILITY
         elif btc_bullish and not extreme_fear:
@@ -1160,17 +1000,12 @@ class ScoringEngine:
     # ─────────────────────────────────────────────────────────────────────
     
     def check_mandatory_conditions(
-        self, 
+        self,
         data: MarketData,
         levels: Dict,
         regime: MarketRegime,
     ) -> Tuple[bool, List[str], List[str]]:
-        """
-        فحص الشروط الإلزامية
-        
-        Returns:
-            (passed, passed_checks, failed_checks)
-        """
+        """فحص الشروط الإلزامية"""
         passed = True
         passed_checks = []
         failed_checks = []
@@ -1206,14 +1041,11 @@ class ScoringEngine:
                 passed_checks.append("NO_PUMP")
         
         # 5. Market Regime OK
-        if regime == MarketRegime.BEAR:
-            # أكثر تشدداً
-            pass
         passed_checks.append("MARKET_REGIME_OK")
         
         # 6. No Strong Resistance Near
         if data.resistance_levels and levels["entry"]:
-            close_resistances = [r for r in data.resistance_levels 
+            close_resistances = [r for r in data.resistance_levels
                                  if levels["entry"] < r < levels["entry"] * 1.03]
             if close_resistances:
                 passed = False
@@ -1228,15 +1060,7 @@ class ScoringEngine:
     # ─────────────────────────────────────────────────────────────────────
     
     def evaluate_signal(self, data: MarketData) -> SignalResult:
-        """
-        الدالة الرئيسية لتقييم الإشارة
-        
-        Args:
-            data: بيانات السوق للعملة
-        
-        Returns:
-            SignalResult مع كل التفاصيل
-        """
+        """الدالة الرئيسية لتقييم الإشارة"""
         logger.info(f"🔍 Evaluating signal for {data.symbol}")
         
         # 1. Detect Market Regime
@@ -1292,7 +1116,7 @@ class ScoringEngine:
             "Coin_Quality": 0.0,
         }
         
-        # ── Category 1: Market Regime (15 نقاط) ──
+        # ── Category 1: Market Regime (15 نقطة) ──
         btc_score, btc_reasons = self._score_btc_trend_filter(data)
         score_breakdown["btc_trend_filter"] = btc_score
         all_reasons.extend(btc_reasons)
@@ -1411,7 +1235,7 @@ class ScoringEngine:
         result.score_by_category = category_scores
         result.reasons = all_reasons
         
-        # 7. Check for Zero Critical Factors (عنصر حرج قيمته 0)
+        # 7. Check for Zero Critical Factors
         critical_zero = []
         if score_breakdown.get("multi_timeframe_alignment", 0) == 0:
             critical_zero.append("multi_timeframe_alignment")
@@ -1434,7 +1258,6 @@ class ScoringEngine:
             MarketRegime.HIGH_VOLATILITY: self.regime_thresholds.high_vol_min_score,
         }.get(regime, 85)
         
-        # تطبيق عتبة حالة السوق
         if total_score < min_score_required:
             result.decision = SignalDecision.NO_TRADE
             result.rejection_reasons.append(
@@ -1451,7 +1274,6 @@ class ScoringEngine:
         else:
             result.decision = SignalDecision.NO_TRADE
         
-        # 9. Log Result
         logger.info(f"   📊 Score: {total_score:.1f}/100")
         logger.info(f"   🎯 Decision: {result.decision.value}")
         logger.info(f"   📁 Category breakdown: {category_scores}")
@@ -1460,7 +1282,7 @@ class ScoringEngine:
 
 
 # ============================================================================
-# Helper Functions للاستخدام الخارجي
+# Helper Functions
 # ============================================================================
 
 def create_default_engine() -> ScoringEngine:
@@ -1496,99 +1318,10 @@ def format_score_breakdown(breakdown: Dict[str, float]) -> str:
 # ============================================================================
 
 if __name__ == "__main__":
-    # إعداد logging
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s - %(levelname)s - %(message)s"
     )
     
     print("=" * 70)
-    print("🎯 Signal Scoring Engine - Test")
-    print("=" * 70)
-    
-    # إنشاء بيانات وهمية للاختبار
-    test_data = MarketData(
-        symbol="BTC/USDT",
-        current_price=50000.0,
-        open_24h=49000.0,
-        high_24h=50500.0,
-        low_24h=48500.0,
-        volume_24h=50000.0,
-        quote_volume_24h=2_500_000_000.0,  # $2.5B
-        
-        ohlcv={
-            "15m": [[0,0,0,49900,0], [0,0,0,49950,0], [0,0,0,50000,0]],
-            "1h": [[0,0,0,49500,0], [0,0,0,49800,0], [0,0,0,50000,0]],
-            "4h": [[0,0,0,48500,0], [0,0,0,49200,0], [0,0,0,50000,0]],
-            "12h": [[0,0,0,47500,0], [0,0,0,48800,0], [0,0,0,50000,0]],
-            "1d": [[0,0,0,46500,0], [0,0,0,48300,0], [0,0,0,50000,0]],
-        },
-        
-        rsi={"15m": 55.0, "1h": 52.0, "4h": 48.0, "12h": 51.0, "1d": 53.0},
-        ema_fast={"15m": 49950, "1h": 49850, "4h": 49500, "12h": 49200, "1d": 48800},
-        ema_slow={"15m": 49900, "1h": 49700, "4h": 49000, "12h": 48500, "1d": 47500},
-        atr={"15m": 50, "1h": 200, "4h": 500, "12h": 800, "1d": 1200},
-        
-        volume_ma={"15m": 1000, "1h": 5000, "4h": 20000},
-        current_volume={"15m": 1500, "1h": 8000, "4h": 25000},
-        
-        btc_price=50000.0,
-        btc_change_24h=2.0,
-        btc_change_4h=0.5,
-        btc_dominance=55.0,
-        btc_dominance_change_24h=-0.5,
-        fear_greed_index=60,
-        
-        bid_ask_spread=0.05,
-        listing_days=1500,
-        
-        swing_highs={"15m": [49800, 50000], "1h": [49500, 50100], "4h": [49000, 50300]},
-        swing_lows={"15m": [49700, 49900], "1h": [49300, 49800], "4h": [48500, 49600]},
-        
-        support_levels=[49500, 49000, 48500],
-        resistance_levels=[51000, 52000, 53000],
-    )
-    
-    # إنشاء المحرك
-    engine = create_default_engine()
-    
-    # تقييم الإشارة
-    result = engine.evaluate_signal(test_data)
-    
-    # عرض النتائج
-    print("\n" + "=" * 70)
-    print(f"📊 Signal Evaluation Result for {result.symbol}")
-    print("=" * 70)
-    print(f"Total Score: {result.total_score}/100")
-    print(f"Decision: {result.decision.value}")
-    print(f"Market Regime: {result.market_regime.value}")
-    print(f"\nTrade Levels:")
-    print(f"  Entry Zone: ${result.entry_zone_low:.2f} - ${result.entry_zone_high:.2f}")
-    print(f"  Entry: ${result.entry_price:.2f}")
-    print(f"  Stop Loss: ${result.stop_loss:.2f}")
-    print(f"  TP1: ${result.take_profit_1:.2f} (R:R = {result.risk_reward_tp1:.2f})")
-    print(f"  TP2: ${result.take_profit_2:.2f} (R:R = {result.risk_reward_tp2:.2f})")
-    print(f"  TP3: ${result.take_profit_3:.2f} (R:R = {result.risk_reward_tp3:.2f})")
-    
-    print(f"\n📁 Category Scores:")
-    for cat, score in result.score_by_category.items():
-        print(f"  • {cat}: {score:.2f}")
-    
-    print(f"\n🔍 Detailed Breakdown:")
-    for factor, score in result.score_breakdown.items():
-        if score > 0:
-            print(f"  • {factor}: {score}")
-    
-    print(f"\n✅ Reasons:")
-    for reason in result.reasons[:15]:  # أول 15 سبب
-        print(f"  {reason}")
-    
-    if result.rejection_reasons:
-        print(f"\n❌ Rejection Reasons:")
-        for reason in result.rejection_reasons:
-            print(f"  {reason}")
-    
-    print(f"\n✅ Mandatory Checks Passed: {result.mandatory_checks_passed}")
-    print(f"✅ Is Tradeable: {result.is_tradeable()}")
-    
-    print("=" * 70)
+    print("🎯 Signal Scoring Engine - Test (Na
