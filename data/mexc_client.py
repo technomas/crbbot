@@ -270,8 +270,17 @@ class MEXCClient:
         Returns:
             قائمة الشموع: [[timestamp, open, high, low, close, volume], ...]
         """
-        # تحويل الإطار الزمني لصيغة MEXC
-        mexc_interval = self.INTERVAL_MAP.get(interval, interval)
+        # ── [إصلاح 12h] ─────────────────────────────────────────────
+                # MEXC لا يوفر 12h مباشرة، نحسبه من 4h
+                        # كل 3 شموع 4h = شمعة 12h واحدة
+                                # لذلك نطلب 3 أضعاف الشموع المطلوبة (بحد أقصى 1000)
+                                        actual_limit = limit
+                                                if interval == "12h":
+                                                            actual_limit = min(limit * 3, 1000)
+                                                                    # ─────────────────────────────────────────────────────────────
+                                                                            
+                                                                                    # تحويل الإطار الزمني لصيغة MEXC
+                                                                                            mexc_interval = self.INTERVAL_MAP.get(interval, interval)
         
         # حساب cache TTL بناءً على الإطار الزمني
         ttl_map = {
@@ -287,7 +296,7 @@ class MEXCClient:
         params = {
             "symbol": symbol,
             "interval": mexc_interval,
-            "limit": min(limit, 1000),
+            "limit": min(actual_limit, 1000),
         }
         
         if start_time:
