@@ -71,8 +71,8 @@ class MEXCClient:
         "15m": "15m",
         "1h": "60m",     # MEXC يستخدم "60m" بدلاً من "1h"
         "4h": "4h",
-        "12h": "4h",     # سنحسب 12h من 4h
         "1d": "1d",
+        "1W": "1W",      # أسبوعي (أصلي على MEXC)
     }
 
     def __init__(
@@ -229,8 +229,6 @@ class MEXCClient:
         # كل 3 شموع 4h = شمعة 12h واحدة
         # لذلك نطلب 3 أضعاف الشموع المطلوبة (بحد أقصى 1000)
         actual_limit = limit
-        if interval == "12h":
-            actual_limit = min(limit * 3, 1000)
         # ────────────────────────────────────────────────────────────────
 
         # تحويل الإطار الزمني لصيغة MEXC
@@ -241,8 +239,8 @@ class MEXCClient:
             "15m": CacheTTL.KLINES_15M,
             "1h": CacheTTL.KLINES_1H,
             "4h": CacheTTL.KLINES_4H,
-            "12h": CacheTTL.KLINES_12H,
             "1d": CacheTTL.KLINES_1D,
+            "1W": CacheTTL.KLINES_1W,
         }
         cache_ttl = ttl_map.get(interval, 60.0)
 
@@ -280,9 +278,6 @@ class MEXCClient:
                     float(candle[5]),     # volume
                 ])
 
-        # إذا كان المطلوب 12h، نحسبه من 4h
-        if interval == "12h" and mexc_interval == "4h":
-            klines = self._aggregate_to_12h(klines)
 
         logger.info(f"Fetched {len(klines)} klines for {symbol} ({interval})")
 
