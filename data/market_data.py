@@ -1,6 +1,6 @@
 """
 ==============================================================================
-Crypto Signal Bot - Market Data Manager
+Crypto Signal Bot - Market Data Manager (Fixed Version)
 ==============================================================================
 مدير بيانات السوق - يجمع البيانات من مصادر متعددة ويوحدها
 
@@ -15,6 +15,8 @@ Crypto Signal Bot - Market Data Manager
 - التحقق من صحتها
 - توحيدها في صيغة واحدة
 - التعامل مع فشل المصادر بشكل أنيق
+
+آخر تحديث: إصلاح Indentation في get_klines_all_timeframes
 ==============================================================================
 """
 
@@ -93,22 +95,34 @@ class MarketDataManager:
     # ─────────────────────────────────────────────────────────────────────
     
     def get_klines_all_timeframes(
-    self,
-    symbol: str,
-    limit: int = 500,
-) -> Dict[str, List[List]]:
-    """جلب Klines لجميع الأطر الزمنية"""
-    all_klines = {}
-    
-    for tf in self.REQUIRED_TIMEFRAMES:
-        try:
-            # [تعديل] إذا كان 12h، نطلب limit أكبر
-            tf_limit = limit
-            if tf == "12h":
-                tf_limit = min(limit * 3, 1000)  # 1500 → 1000 (max MEXC)
-            
-            klines = self.mexc.get_klines(symbol, tf, limit=tf_limit)
-            # ... بقية الكود ...
+        self,
+        symbol: str,
+        limit: int = 500,
+    ) -> Dict[str, List[List]]:
+        """
+        جلب Klines لجميع الأطر الزمنية
+        
+        Args:
+            symbol: رمز العملة
+            limit: عدد الشموع لكل إطار (سيتم تعديله لـ 12h)
+        
+        Returns:
+            {"15m": [...], "1h": [...], "4h": [...], "12h": [...], "1d": [...]}
+        """
+        all_klines = {}
+        
+        for tf in self.REQUIRED_TIMEFRAMES:
+            try:
+                # ── [تعديل] إذا كان 12h، نطلب limit أكبر ──
+                # لأن MEXC لا يوفر 12h مباشرة، نحسبه من 4h
+                # كل 3 شموع 4h = شمعة 12h واحدة
+                tf_limit = limit
+                if tf == "12h":
+                    # نحتاج 3x الشموع المطلوبة للحصول على العدد المطلوب بعد التجميع
+                    tf_limit = min(limit * 3, 1000)  # max 1000 على MEXC
+                
+                # جلب Klines من MEXC
+                klines = self.mexc.get_klines(symbol, tf, limit=tf_limit)
                 
                 # التحقق من الصحة
                 is_valid, errors = self.validator.validate_klines(
@@ -117,11 +131,13 @@ class MarketDataManager:
                 
                 if is_valid:
                     all_klines[tf] = klines
+                    logger.debug(f"✅ Valid klines for {symbol} ({tf}): {len(klines)} candles")
                 else:
                     logger.warning(
                         f"⚠️ Invalid klines for {symbol} ({tf}): {errors[:3]}"
                     )
-                    all_klines[tf] = klines  # نستخدمها مع تحذير
+                    # نستخدمها مع تحذير (قد تكون كافية للتحليل)
+                    all_klines[tf] = klines
             
             except MEXCClientError as e:
                 logger.error(f"❌ Failed to fetch {tf} klines for {symbol}: {e}")
@@ -130,6 +146,13 @@ class MarketDataManager:
             except Exception as e:
                 logger.error(f"❌ Unexpected error fetching {tf} for {symbol}: {e}")
                 all_klines[tf] = []
+        
+        # ── إرجاع النتيجة بعد انتهاء الـ loop ──
+        logger.info(
+            f"📊 Fetched klines for {symbol}: "
+            f"{sum(len(v) for v in all_klines.values())} total candles across "
+            f"{len([v for v in all_klines.values() if v])}/{len(self.REQUIRED_TIMEFRAMES)} timeframes"
+        )
         
         return all_klines
     
@@ -504,7 +527,7 @@ if __name__ == "__main__":
     )
     
     print("=" * 70)
-    print("📡 Market Data Manager - Test")
+    print("📡 Market Data Manager - Test (Fixed Version)")
     print("=" * 70)
     
     manager = MarketDataManager()
@@ -542,6 +565,8 @@ if __name__ == "__main__":
     
     except Exception as e:
         print(f"\n❌ Error: {e}")
+        import traceback
+        traceback.print_exc()
     
     finally:
         manager.close()
