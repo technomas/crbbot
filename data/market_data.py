@@ -93,25 +93,22 @@ class MarketDataManager:
     # ─────────────────────────────────────────────────────────────────────
     
     def get_klines_all_timeframes(
-        self,
-        symbol: str,
-        limit: int = 500,
-    ) -> Dict[str, List[List]]:
-        """
-        جلب Klines لجميع الأطر الزمنية
-        
-        Args:
-            symbol: رمز العملة
-            limit: عدد الشموع لكل إطار
-        
-        Returns:
-            {"15m": [...], "1h": [...], "4h": [...], "12h": [...], "1d": [...]}
-        """
-        all_klines = {}
-        
-        for tf in self.REQUIRED_TIMEFRAMES:
-            try:
-                klines = self.mexc.get_klines(symbol, tf, limit=limit)
+    self,
+    symbol: str,
+    limit: int = 500,
+) -> Dict[str, List[List]]:
+    """جلب Klines لجميع الأطر الزمنية"""
+    all_klines = {}
+    
+    for tf in self.REQUIRED_TIMEFRAMES:
+        try:
+            # [تعديل] إذا كان 12h، نطلب limit أكبر
+            tf_limit = limit
+            if tf == "12h":
+                tf_limit = min(limit * 3, 1000)  # 1500 → 1000 (max MEXC)
+            
+            klines = self.mexc.get_klines(symbol, tf, limit=tf_limit)
+            # ... بقية الكود ...
                 
                 # التحقق من الصحة
                 is_valid, errors = self.validator.validate_klines(
