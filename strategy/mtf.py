@@ -717,48 +717,40 @@ class AlignmentEngine:
         return min(score, 40.0)
     
     def _calculate_hierarchy_score(self, trends: Dict[str, TimeframeTrend]) -> float:
-        """
-        حساب درجة التسلسل الهرمي (30 نقطة)
-        
-        القاعدة: الإطار الأعلى يجب أن يكون صاعداً أو محايداً على الأقل
-        """
+        """حساب درجة التسلسل الهرمي (30 نقطة)"""
         score = 0.0
         
+        trend_1w = trends.get("1W", TimeframeTrend.UNKNOWN)
         trend_1d = trends.get("1d", TimeframeTrend.UNKNOWN)
-        trend_12h = trends.get("12h", TimeframeTrend.UNKNOWN)
         trend_4h = trends.get("4h", TimeframeTrend.UNKNOWN)
         trend_1h = trends.get("1h", TimeframeTrend.UNKNOWN)
         
+        # ── 1W (Macro): 8 نقاط ──
+        if trend_1w.is_bullish:
+            score += 8
+        elif trend_1w == TimeframeTrend.NEUTRAL:
+            score += 4
+        # UNKNOWN مقبول (عملات حديثة) = 0 بدون عقوبة
+        
         # ── 1D: 10 نقاط ──
-        if trend_1d in [TimeframeTrend.STRONG_BULLISH, TimeframeTrend.BULLISH]:
+        if trend_1d.is_bullish:
             score += 10
         elif trend_1d == TimeframeTrend.NEUTRAL:
             score += 5
-        # BEARISH or STRONG_BEARISH: 0
-        
-        # ── 12H: 8 نقاط ──
-        if trend_12h in [TimeframeTrend.STRONG_BULLISH, TimeframeTrend.BULLISH]:
-            if trend_1d.is_bullish:
-                score += 8  # توافق كامل
-            else:
-                score += 4  # 12H صاعد لكن 1D ليس صاعداً
-        elif trend_12h == TimeframeTrend.NEUTRAL:
-            score += 2
         
         # ── 4H: 7 نقاط ──
-        if trend_4h in [TimeframeTrend.STRONG_BULLISH, TimeframeTrend.BULLISH]:
-            if trend_12h.is_bullish:
-                score += 7  # توافق كامل
+        if trend_4h.is_bullish:
+            if trend_1d.is_bullish:
+                score += 7
             else:
                 score += 3
         elif trend_4h == TimeframeTrend.NEUTRAL:
             score += 2
         
         # ── 1H Pullback: 5 نقاط ──
-        # Pullback مقبول إذا كان 4H+ صاعداً
         if trend_1h in [TimeframeTrend.NEUTRAL, TimeframeTrend.BEARISH]:
             if trend_4h.is_bullish:
-                score += 5  # Pullback صحي
+                score += 5
         
         return min(score, 30.0)
     
