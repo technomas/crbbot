@@ -5,7 +5,7 @@ Crypto Signal Bot - Configuration Settings
 الإعدادات الرئيسية للاستراتيجية ونظام التقييم
 يمكن تعديل هذه القيم دون تغيير منطق الكود الأساسي
 
-آخر تحديث: المرحلة الرابعة (Data Layer)
+آخر تحديث: المرحلة الرابعة (Data Layer) + Native Timeframes (1W بدلاً من 12h)
 ==============================================================================
 """
 
@@ -203,19 +203,20 @@ class MarketRegimeThresholds:
 class TradingConfig:
     """الإعدادات الرئيسية للتداول والتحليل"""
     
-    # ── الأطر الزمنية ────────────────────────────────────────────────────
+    # ── الأطر الزمنية (أطر أصلية على MEXC) ─────────────────────────────
+    # تم تغيير 12h إلى 1W لأن MEXC لا يوفر 12h مباشرة
     timeframes: List[str] = field(
-        default_factory=lambda: ["15m", "1h", "4h", "12h", "1d"]
+        default_factory=lambda: ["15m", "1h", "4h", "1d", "1W"]
     )
     primary_timeframe: str = "1h"
     
-    # أوزان الأطر الزمنية
+    # أوزان الأطر الزمنية (مجموعها = 1.0)
     timeframe_weights: Dict[str, float] = field(default_factory=lambda: {
-        "1d": 0.25,
-        "12h": 0.20,
-        "4h": 0.25,
-        "1h": 0.20,
-        "15m": 0.10,
+        "1W": 0.20,   # 20% - الاتجاه الكلي (Macro)
+        "1d": 0.25,   # 25% - الاتجاه الرئيسي
+        "4h": 0.25,   # 25% - الاتجاه الأساسي
+        "1h": 0.20,   # 20% - توقيت الدخول
+        "15m": 0.10,  # 10% - الزناد الدقيق
     })
     
     # ── EMA Settings ─────────────────────────────────────────────────────
@@ -266,7 +267,7 @@ class TradingConfig:
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# إعدادات API والبيانات [جديد - المرحلة الرابعة]
+# إعدادات API والبيانات
 # ═══════════════════════════════════════════════════════════════════════════
 
 @dataclass
@@ -314,7 +315,7 @@ class APIConfig:
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# إعدادات Cache TTL [جديد - المرحلة الرابعة]
+# إعدادات Cache TTL
 # ═══════════════════════════════════════════════════════════════════════════
 
 @dataclass
@@ -322,11 +323,12 @@ class CacheTTLConfig:
     """أوقات الصلاحية لكل نوع بيانات (بالثواني)"""
     
     # Klines (تعتمد على الإطار الزمني)
+    # تم تغيير klines_12h إلى klines_1w
     klines_15m: float = 60.0          # 1 دقيقة
     klines_1h: float = 120.0          # 2 دقيقة
     klines_4h: float = 300.0          # 5 دقائق
-    klines_12h: float = 600.0         # 10 دقائق
     klines_1d: float = 900.0          # 15 دقيقة
+    klines_1w: float = 3600.0         # ساعة واحدة
     
     # Ticker
     ticker_24h: float = 30.0          # 30 ثانية
@@ -347,29 +349,36 @@ class CacheTTLConfig:
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# إعدادات Multi-Timeframe [جديد - المرحلة الثالثة]
+# إعدادات Multi-Timeframe
 # ═══════════════════════════════════════════════════════════════════════════
 
 @dataclass
 class MTFConfig:
     """إعدادات التحليل متعدد الأطر"""
     
-    # الأطر الزمنية بالترتيب من الأعلى للأدنى
+    # الأطر الزمنية بالترتيب من الأعلى للأدنى (أطر أصلية على MEXC)
     timeframes: List[str] = field(
-        default_factory=lambda: ["1d", "12h", "4h", "1h", "15m"]
+        default_factory=lambda: ["1W", "1d", "4h", "1h", "15m"]
     )
     
     # أوزان الأطر الزمنية (مجموعها = 1.0)
     timeframe_weights: Dict[str, float] = field(default_factory=lambda: {
-        "1d": 0.25,
-        "12h": 0.20,
-        "4h": 0.25,
-        "1h": 0.20,
-        "15m": 0.10,
+        "1W": 0.20,   # 20% - الاتجاه الكلي (Macro)
+        "1d": 0.25,   # 25% - الاتجاه الرئيسي
+        "4h": 0.25,   # 25% - الاتجاه الأساسي
+        "1h": 0.20,   # 20% - توقيت الدخول
+        "15m": 0.10,  # 10% - الزناد الدقيق
     })
     
     # الحد الأدنى لعدد الشموع
-    min_candles_required: int = 200
+    # ملاحظة: 1W يحتاج عدد أقل من الشموع (100 شمعة أسبوعية = سنتين)
+    min_candles_per_timeframe: Dict[str, int] = field(default_factory=lambda: {
+        "1W": 100,
+        "1d": 200,
+        "4h": 200,
+        "1h": 200,
+        "15m": 200,
+    })
     
     # عتبات درجة المحاذاة
     perfect_alignment_threshold: int = 85
@@ -463,7 +472,7 @@ class BacktestConfig:
 
 
 # ═══════════════════════════════════════════════════════════════════════════
-# إعدادات Coin Filter [جديد]
+# إعدادات Coin Filter
 # ═══════════════════════════════════════════════════════════════════════════
 
 @dataclass
@@ -564,19 +573,30 @@ def get_mandatory_conditions() -> List[str]:
 
 
 def get_mexc_interval_map() -> Dict[str, str]:
-    """تحويل الأطر الزمنية المطلوبة إلى صيغة MEXC"""
+    """
+    تحويل الأطر الزمنية المطلوبة إلى صيغة MEXC
+    
+    ملاحظة: 
+    - 1W هو إطار أصلي على MEXC (لا يحتاج تحويل)
+    - تم إزالة 12h لأننا نستخدم أطر أصلية فقط
+    """
     return {
         "15m": "15m",
         "1h": "60m",      # MEXC يستخدم "60m" بدلاً من "1h"
         "4h": "4h",
-        "12h": "4h",      # سنحسب 12h من 4h (تجميع 3 شموع)
         "1d": "1d",
+        "1W": "1W",       # إطار أسبوعي أصلي على MEXC
     }
 
 
 def get_available_mexc_intervals() -> List[str]:
     """الأطر الزمنية المتاحة على MEXC"""
     return ["1m", "5m", "15m", "30m", "60m", "4h", "1d", "1W", "1M"]
+
+
+def get_timeframes_in_order() -> List[str]:
+    """إرجاع الأطر الزمنية بالترتيب من الأعلى للأدنى"""
+    return ["1W", "1d", "4h", "1h", "15m"]
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -604,6 +624,13 @@ if __name__ == "__main__":
     print(f"   • WATCHLIST: ≥ {configs['thresholds'].watchlist_min}")
     print(f"   • NO TRADE: < {configs['thresholds'].watchlist_min}")
     
+    print("\n⏱️ Timeframes (Native - MEXC Supported):")
+    print(f"   • Order: {configs['trading'].timeframes}")
+    print(f"   • Primary: {configs['trading'].primary_timeframe}")
+    print(f"   • Weights:")
+    for tf, weight in configs['trading'].timeframe_weights.items():
+        print(f"     - {tf}: {weight*100:.0f}%")
+    
     print("\n🌐 API Configuration:")
     print(f"   • MEXC Base URL: {configs['api'].mexc_base_url}")
     print(f"   • MEXC Rate Limit: {configs['api'].mexc_rate_limit} req/s")
@@ -612,15 +639,27 @@ if __name__ == "__main__":
     print(f"   • Cache Enabled: {configs['api'].cache_enabled}")
     
     print("\n⏱️ Cache TTL Settings:")
+    print(f"   • Klines 15m: {configs['cache_ttl'].klines_15m}s")
     print(f"   • Klines 1H: {configs['cache_ttl'].klines_1h}s")
     print(f"   • Klines 4H: {configs['cache_ttl'].klines_4h}s")
+    print(f"   • Klines 1D: {configs['cache_ttl'].klines_1d}s")
+    print(f"   • Klines 1W: {configs['cache_ttl'].klines_1w}s")
     print(f"   • Ticker 24h: {configs['cache_ttl'].ticker_24h}s")
     print(f"   • Fear & Greed: {configs['cache_ttl'].fear_greed}s")
     
     print("\n🔍 Coin Filter Settings:")
     print(f"   • Min Volume: ${configs['coin_filter'].min_volume_24h_usd:,.0f}")
     print(f"   • Max Spread: {configs['coin_filter'].max_spread_percent}%")
+    print(f"   • Min Listing Days: {configs['coin_filter'].min_listing_days}")
     print(f"   • Priority Symbols: {len(configs['coin_filter'].priority_symbols)}")
+    
+    print("\n🏛️ Market Regimes Supported:")
+    for regime in MarketRegime:
+        print(f"   • {regime.value}")
+    
+    print("\n🔄 MEXC Interval Map:")
+    for our_tf, mexc_tf in get_mexc_interval_map().items():
+        print(f"   • {our_tf} → {mexc_tf}")
     
     print("\n✅ All configurations validated successfully!")
     print("=" * 70)
