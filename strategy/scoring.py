@@ -406,7 +406,7 @@ class ScoringEngine:
         
         # تحديد اتجاه كل إطار
         timeframe_trends = {}
-        for tf in ["1d", "12h", "4h", "1h", "15m"]:
+        for tf in ["1W", "1d", "4h", "1h", "15m"]:
             ema_fast = self._safe_get(data.ema_fast, tf)
             ema_slow = self._safe_get(data.ema_slow, tf)
             price = data.current_price  # استخدام السعر الحالي كمقربة
