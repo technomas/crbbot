@@ -1,28 +1,22 @@
 """
 ==============================================================================
-Crypto Signal Bot - Technical Indicators
+Crypto Signal Bot - Technical Indicators (Pure pandas/numpy)
 ==============================================================================
-حساب المؤشرات الفنية باستخدام pandas_ta
+حساب المؤشرات الفنية يدوياً بدون pandas-ta (أكثر موثوقية)
 
-المؤشرات المحسوبة:
-- EMA (50, 200): لتحديد الاتجاه
-- RSI (14): لقياس الزخم
-- ATR (14): لقياس التقلب
-- MACD (12, 26, 9): لتأكيد الاتجاه
-- OBV: لتأكيد الحجم
-- Stochastic RSI: للزخم الدقيق
-- Volume MA: متوسط الحجم
-
-الاستخدام:
-    ti = TechnicalIndicators()
-    result = ti.calculate_all(klines_1h)
-    # => {"rsi": 55.2, "ema_50": 65000, "ema_200": 64500, ...}
+المؤشرات:
+- EMA (50, 200)
+- RSI (14) - Wilder's method
+- ATR (14) - Wilder's method
+- MACD (12, 26, 9)
+- OBV
+- Stochastic RSI
+- Volume MA + RVOL
 ==============================================================================
 """
 
 import pandas as pd
 import numpy as np
-import pandas_ta as ta
 from typing import Dict, List, Optional, Any
 import logging
 
@@ -30,16 +24,7 @@ logger = logging.getLogger(__name__)
 
 
 class TechnicalIndicators:
-    """
-    حاسبة المؤشرات الفنية
-    
-    تحول بيانات OHLCV الخام إلى مؤشرات فنية جاهزة للتحليل.
-    
-    الاستخدام:
-        ti = TechnicalIndicators()
-        df = ti.klines_to_dataframe(klines)
-        result = ti.calculate_all(df)
-    """
+    """حاسبة المؤشرات الفنية (بدون pandas-ta)"""
     
     def __init__(
         self,
@@ -55,22 +40,6 @@ class TechnicalIndicators:
         stoch_d: int = 3,
         volume_ma_period: int = 20,
     ):
-        """
-        تهيئة حاسبة المؤشرات
-        
-        Args:
-            ema_fast: فترة EMA السريعة (افتراضي 50)
-            ema_slow: فترة EMA البطيئة (افتراضي 200)
-            rsi_period: فترة RSI (افتراضي 14)
-            atr_period: فترة ATR (افتراضي 14)
-            macd_fast: فترة MACD السريعة (افتراضي 12)
-            macd_slow: فترة MACD البطيئة (افتراضي 26)
-            macd_signal: فترة MACD Signal (افتراضي 9)
-            stoch_period: فترة Stochastic (افتراضي 14)
-            stoch_k: فترة Stochastic %K (افتراضي 3)
-            stoch_d: فترة Stochastic %D (افتراضي 3)
-            volume_ma_period: فترة متوسط الحجم (افتراضي 20)
-        """
         self.ema_fast = ema_fast
         self.ema_slow = ema_slow
         self.rsi_period = rsi_period
@@ -83,153 +52,177 @@ class TechnicalIndicators:
         self.stoch_d = stoch_d
         self.volume_ma_period = volume_ma_period
     
+    # ─────────────────────────────────────────────────────────────────────
+    # Data Conversion
+    # ─────────────────────────────────────────────────────────────────────
+    
     @staticmethod
     def klines_to_dataframe(klines: List[List]) -> pd.DataFrame:
-        """
-        تحويل بيانات Klines إلى pandas DataFrame
-        
-        Args:
-            klines: قائمة الشموع [[timestamp, open, high, low, close, volume], ...]
-        
-        Returns:
-            DataFrame بأعمدة: timestamp, open, high, low, close, volume
-        """
+        """تحويل Klines إلى DataFrame"""
         if not klines:
-            return pd.DataFrame(columns=["timestamp", "open", "high", "low", "close", "volume"])
+            return pd.DataFrame(columns=["open", "high", "low", "close", "volume"])
         
         df = pd.DataFrame(
             klines,
             columns=["timestamp", "open", "high", "low", "close", "volume"]
         )
         
-        # تحويل الأعمدة إلى float
         for col in ["open", "high", "low", "close", "volume"]:
             df[col] = pd.to_numeric(df[col], errors="coerce")
         
-        # تحويل timestamp إلى datetime
         df["timestamp"] = pd.to_datetime(df["timestamp"], unit="ms")
-        
-        # تعيين timestamp كـ index
         df.set_index("timestamp", inplace=True)
-        
-        # إزالة القيم NaN
         df.dropna(inplace=True)
         
         return df
     
+    # ─────────────────────────────────────────────────────────────────────
+    # Indicator Calculations (Pure pandas/numpy)
+    # ─────────────────────────────────────────────────────────────────────
+    
+    @staticmethod
+    def _ema(series: pd.Series, period: int) -> pd.Series:
+        """Exponential Moving Average"""
+        return series.ewm(span=period, adjust=False).mean()
+    
+    @staticmethod
+    def _rsi(series: pd.Series, period: int = 14) -> pd.Series:
+        """RSI بطريقة Wilder"""
+        delta = series.diff()
+        
+        gain = delta.clip(lower=0)
+        loss = -delta.clip(upper=0)
+        
+        # Wilder's smoothing
+        avg_gain = gain.ewm(alpha=1 / period, min_periods=period, adjust=False).mean()
+        avg_loss = loss.ewm(alpha=1 / period, min_periods=period, adjust=False).mean()
+        
+        rs = avg_gain / avg_loss.replace(0, np.nan)
+        rsi = 100 - (100 / (1 + rs))
+        
+        # معالجة القسمة على صفر
+        rsi = rsi.fillna(100).where(avg_loss != 0, 100)
+        rsi = rsi.where(avg_gain != 0, 0)
+        
+        return rsi
+    
+    @staticmethod
+    def _atr(df: pd.DataFrame, period: int = 14) -> pd.Series:
+        """ATR بطريقة Wilder"""
+        high = df["high"]
+        low = df["low"]
+        prev_close = df["close"].shift(1)
+        
+        tr1 = high - low
+        tr2 = (high - prev_close).abs()
+        tr3 = (low - prev_close).abs()
+        
+        tr = pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
+        
+        atr = tr.ewm(alpha=1 / period, min_periods=period, adjust=False).mean()
+        return atr
+    
+    def _macd(self, series: pd.Series):
+        """MACD: (macd_line, signal_line)"""
+        ema_fast = self._ema(series, self.macd_fast)
+        ema_slow = self._ema(series, self.macd_slow)
+        
+        macd_line = ema_fast - ema_slow
+        signal_line = self._ema(macd_line, self.macd_signal)
+        
+        return macd_line, signal_line
+    
+    @staticmethod
+    def _obv(df: pd.DataFrame) -> pd.Series:
+        """On-Balance Volume"""
+        direction = np.sign(df["close"].diff()).fillna(0)
+        obv = (direction * df["volume"]).cumsum()
+        return obv
+    
+    def _stoch_rsi(self, series: pd.Series):
+        """Stochastic RSI: (k, d)"""
+        rsi = self._rsi(series, self.stoch_period)
+        
+        lowest = rsi.rolling(self.stoch_period).min()
+        highest = rsi.rolling(self.stoch_period).max()
+        
+        range_ = (highest - lowest).replace(0, np.nan)
+        stoch = ((rsi - lowest) / range_) * 100
+        
+        k = stoch.rolling(self.stoch_k).mean()
+        d = k.rolling(self.stoch_d).mean()
+        
+        return k, d
+    
+    # ─────────────────────────────────────────────────────────────────────
+    # Main Calculation
+    # ─────────────────────────────────────────────────────────────────────
+    
     def calculate_all(self, df: pd.DataFrame) -> Dict[str, Any]:
-        """
-        حساب جميع المؤشرات
+        """حساب جميع المؤشرات وإرجاع آخر قيمة لكل مؤشر"""
+        min_required = max(self.ema_slow, self.rsi_period, self.atr_period) + 10
         
-        Args:
-            df: DataFrame يحتوي على OHLCV
-        
-        Returns:
-            dict يحتوي على آخر قيمة لكل مؤشر
-        """
-        if df.empty or len(df) < max(self.ema_slow, self.rsi_period, self.atr_period) + 10:
-            logger.warning("⚠️ Insufficient data for indicators calculation")
+        if df.empty or len(df) < min_required:
+            logger.warning("⚠️ Insufficient data for indicators")
             return {}
         
         result = {}
+        close = df["close"]
         
         try:
-            # ── 1. EMA (50 و 200) ──
-            df.ta.ema(length=self.ema_fast, append=True)
-            df.ta.ema(length=self.ema_slow, append=True)
+            # ── 1. EMA ──
+            ema_fast_series = self._ema(close, self.ema_fast)
+            ema_slow_series = self._ema(close, self.ema_slow)
             
-            ema_fast_col = f"EMA_{self.ema_fast}"
-            ema_slow_col = f"EMA_{self.ema_slow}"
+            result["ema_fast"] = float(ema_fast_series.iloc[-1])
+            result["ema_slow"] = float(ema_slow_series.iloc[-1])
             
-            if ema_fast_col in df.columns:
-                result["ema_fast"] = float(df[ema_fast_col].iloc[-1])
-            if ema_slow_col in df.columns:
-                result["ema_slow"] = float(df[ema_slow_col].iloc[-1])
+            # ── 2. RSI ──
+            rsi_series = self._rsi(close, self.rsi_period)
+            result["rsi"] = float(rsi_series.iloc[-1])
+            result["rsi_last_3"] = [float(v) for v in rsi_series.tail(3).values]
             
-            # ── 2. RSI (14) ──
-            df.ta.rsi(length=self.rsi_period, append=True)
-            rsi_col = f"RSI_{self.rsi_period}"
+            # إضافة عمود RSI للـ df (يحتاجه PatternDetector للـ divergence)
+            df[f"RSI_{self.rsi_period}"] = rsi_series
             
-            if rsi_col in df.columns:
-                result["rsi"] = float(df[rsi_col].iloc[-1])
-                
-                # آخر 3 قيم من RSI (لاكتشاف التعافي)
-                result["rsi_last_3"] = [
-                    float(v) for v in df[rsi_col].tail(3).values
-                    if not pd.isna(v)
-                ]
-            
-            # ── 3. ATR (14) ──
-            df.ta.atr(length=self.atr_period, append=True)
-            atr_col = f"ATR_{self.atr_period}"
-            
-            if atr_col in df.columns:
-                result["atr"] = float(df[atr_col].iloc[-1])
+            # ── 3. ATR ──
+            atr_series = self._atr(df, self.atr_period)
+            result["atr"] = float(atr_series.iloc[-1])
             
             # ── 4. MACD ──
-            macd = df.ta.macd(
-                fast=self.macd_fast,
-                slow=self.macd_slow,
-                signal=self.macd_signal,
-            )
+            macd_line, signal_line = self._macd(close)
+            result["macd"] = float(macd_line.iloc[-1])
+            result["macd_signal"] = float(signal_line.iloc[-1])
             
-            if macd is not None and not macd.empty:
-                df = pd.concat([df, macd], axis=1)
-                
-                # أسماء الأعمدة تختلف حسب pandas_ta
-                macd_col = f"MACD_{self.macd_fast}_{self.macd_slow}_{self.macd_signal}"
-                signal_col = f"MACDs_{self.macd_fast}_{self.macd_slow}_{self.macd_signal}"
-                
-                if macd_col in df.columns:
-                    result["macd"] = float(df[macd_col].iloc[-1])
-                if signal_col in df.columns:
-                    result["macd_signal"] = float(df[signal_col].iloc[-1])
-            
-            # ── 5. OBV (On-Balance Volume) ──
-            df.ta.obv(append=True)
-            if "OBV" in df.columns:
-                result["obv"] = float(df["OBV"].iloc[-1])
-                result["obv_change"] = float(
-                    df["OBV"].iloc[-1] - df["OBV"].iloc[-2]
-                ) if len(df) >= 2 else 0.0
+            # ── 5. OBV ──
+            obv_series = self._obv(df)
+            result["obv"] = float(obv_series.iloc[-1])
+            if len(obv_series) >= 2:
+                result["obv_change"] = float(obv_series.iloc[-1] - obv_series.iloc[-2])
+            else:
+                result["obv_change"] = 0.0
             
             # ── 6. Stochastic RSI ──
-            stoch = df.ta.stochrsi(
-                length=self.stoch_period,
-                k=self.stoch_k,
-                d=self.stoch_d,
-            )
+            stoch_k, stoch_d = self._stoch_rsi(close)
+            if not pd.isna(stoch_k.iloc[-1]):
+                result["stoch_rsi_k"] = float(stoch_k.iloc[-1])
+            if not pd.isna(stoch_d.iloc[-1]):
+                result["stoch_rsi_d"] = float(stoch_d.iloc[-1])
             
-            if stoch is not None and not stoch.empty:
-                df = pd.concat([df, stoch], axis=1)
-                
-                stoch_k_col = f"STOCHRSIk_{self.stoch_period}_{self.stoch_k}_{self.stoch_d}"
-                stoch_d_col = f"STOCHRSId_{self.stoch_period}_{self.stoch_k}_{self.stoch_d}"
-                
-                if stoch_k_col in df.columns:
-                    result["stoch_rsi_k"] = float(df[stoch_k_col].iloc[-1])
-                if stoch_d_col in df.columns:
-                    result["stoch_rsi_d"] = float(df[stoch_d_col].iloc[-1])
+            # ── 7. Volume MA + RVOL ──
+            volume_ma = df["volume"].rolling(window=self.volume_ma_period).mean()
+            result["volume_ma"] = float(volume_ma.iloc[-1])
+            result["current_volume"] = float(df["volume"].iloc[-1])
             
-            # ── 7. Volume MA ──
-            df["volume_ma"] = df["volume"].rolling(window=self.volume_ma_period).mean()
-            
-            if "volume_ma" in df.columns:
-                result["volume_ma"] = float(df["volume_ma"].iloc[-1])
-                result["current_volume"] = float(df["volume"].iloc[-1])
-                
-                # RVOL (Relative Volume)
-                if result["volume_ma"] > 0:
-                    result["rvol"] = result["current_volume"] / result["volume_ma"]
+            if result["volume_ma"] > 0:
+                result["rvol"] = result["current_volume"] / result["volume_ma"]
             
             # ── 8. معلومات إضافية ──
-            result["current_price"] = float(df["close"].iloc[-1])
+            result["current_price"] = float(close.iloc[-1])
             result["data_points"] = len(df)
-            
+        
         except Exception as e:
             logger.error(f"❌ Error calculating indicators: {e}")
-            import traceback
-            traceback.print_exc()
         
         return result
     
@@ -237,19 +230,7 @@ class TechnicalIndicators:
         self,
         klines_dict: Dict[str, List[List]],
     ) -> Dict[str, Dict[str, Any]]:
-        """
-        حساب المؤشرات لجميع الأطر الزمنية
-        
-        Args:
-            klines_dict: {"15m": [...], "1h": [...], "4h": [...], ...}
-        
-        Returns:
-            {
-                "15m": {"rsi": ..., "ema_fast": ..., ...},
-                "1h": {...},
-                ...
-            }
-        """
+        """حساب المؤشرات لجميع الأطر الزمنية"""
         results = {}
         
         for tf, klines in klines_dict.items():
@@ -261,36 +242,21 @@ class TechnicalIndicators:
                 df = self.klines_to_dataframe(klines)
                 
                 if len(df) < 50:
-                    logger.warning(f"⚠️ Insufficient data for {tf}: {len(df)} candles")
+                    logger.warning(f"⚠️ Insufficient data for {tf}")
                     results[tf] = {}
                     continue
                 
-                result = self.calculate_all(df)
-                results[tf] = result
-                
-                logger.debug(
-                    f"✅ Indicators calculated for {tf}: "
-                    f"RSI={result.get('rsi', 'N/A')}, "
-                    f"EMA50={result.get('ema_fast', 'N/A')}"
-                )
+                results[tf] = self.calculate_all(df)
             
             except Exception as e:
-                logger.error(f"❌ Failed to calculate indicators for {tf}: {e}")
+                logger.error(f"❌ Failed indicators for {tf}: {e}")
                 results[tf] = {}
         
         return results
 
 
 def calculate_all_indicators(klines: List[List]) -> Dict[str, Any]:
-    """
-    دالة مساعدة لحساب المؤشرات من Klines مباشرة
-    
-    Args:
-        klines: قائمة الشموع
-    
-    Returns:
-        dict بالمؤشرات
-    """
+    """دالة مساعدة"""
     ti = TechnicalIndicators()
     df = ti.klines_to_dataframe(klines)
     return ti.calculate_all(df)
@@ -304,10 +270,9 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
     
     print("=" * 70)
-    print("🔬 Technical Indicators - Test")
+    print("🔬 Technical Indicators (Pure pandas) - Test")
     print("=" * 70)
     
-    # بيانات وهمية (250 شمعة)
     import random
     random.seed(42)
     
@@ -316,38 +281,26 @@ if __name__ == "__main__":
     for i in range(250):
         price = base_price + random.uniform(-500, 600)
         klines.append([
-            i * 3600000,                    # timestamp
-            price,                          # open
-            price + random.uniform(0, 200), # high
-            price - random.uniform(0, 200), # low
-            price + random.uniform(-100, 100), # close
-            random.uniform(1000, 5000),     # volume
+            i * 3600000,
+            price,
+            price + random.uniform(0, 200),
+            price - random.uniform(0, 200),
+            price + random.uniform(-100, 100),
+            random.uniform(1000, 5000),
         ])
     
     ti = TechnicalIndicators()
     df = ti.klines_to_dataframe(klines)
     result = ti.calculate_all(df)
     
-    print("\n📊 Indicators Results:")
+    print("\n📊 Results:")
     print(f"   Data Points: {result.get('data_points')}")
-    print(f"   Current Price: ${result.get('current_price', 0):,.2f}")
-    print(f"\n📈 Trend:")
-    print(f"   EMA Fast (50): ${result.get('ema_fast', 0):,.2f}")
-    print(f"   EMA Slow (200): ${result.get('ema_slow', 0):,.2f}")
-    
-    print(f"\n⚡ Momentum:")
+    print(f"   Price: ${result.get('current_price', 0):,.2f}")
+    print(f"   EMA50: ${result.get('ema_fast', 0):,.2f}")
+    print(f"   EMA200: ${result.get('ema_slow', 0):,.2f}")
     print(f"   RSI: {result.get('rsi', 0):.2f}")
+    print(f"   ATR: {result.get('atr', 0):.2f}")
     print(f"   MACD: {result.get('macd', 0):.2f}")
-    print(f"   MACD Signal: {result.get('macd_signal', 0):.2f}")
-    print(f"   Stoch RSI K: {result.get('stoch_rsi_k', 0):.2f}")
-    
-    print(f"\n📊 Volume:")
-    print(f"   Current Volume: {result.get('current_volume', 0):,.2f}")
-    print(f"   Volume MA: {result.get('volume_ma', 0):,.2f}")
     print(f"   RVOL: {result.get('rvol', 0):.2f}x")
     
-    print(f"\n📏 Volatility:")
-    print(f"   ATR: {result.get('atr', 0):.2f}")
-    print(f"   OBV Change: {result.get('obv_change', 0):.2f}")
-    
-    print("\n" + "=" * 70)
+    print("\n✅ Test completed (no pandas-ta needed!)")
