@@ -1,78 +1,26 @@
 # ═══════════════════════════════════════════════════════════════════════════
-# Crypto Signal Bot - Dependencies
-# آخر تحديث: المرحلة الرابعة (Data Layer)
+# Crypto Signal Bot - Dependencies (Slim Version)
+# ═══════════════════════════════════════════════════════════════════════════
+# تم إزالة pandas-ta (غير متوافق) - نحسب المؤشرات يدوياً بـ pandas/numpy
+# تم إزالة vectorbt/empyrical (تُضاف لاحقاً في مرحلة Backtesting)
 # ═══════════════════════════════════════════════════════════════════════════
 
-# ── Core Libraries ─────────────────────────────────────────────────────────
-python-dotenv==1.0.1          # إدارة المتغيرات البيئية (.env)
-pydantic==2.7.1               # Validation للبيانات والإعدادات
-pydantic-settings==2.2.1      # إعدادات Pydantic المتقدمة
+# ── Core Data & Analysis ──────────────────────────────────────────────────
+pandas==2.2.2
+numpy==1.26.4
 
-# ── Data & Analysis ───────────────────────────────────────────────────────
-pandas==2.2.2                 # معالجة البيانات الجداولية
-numpy==1.26.4                 # العمليات الرقمية
-pandas-ta==0.3.14b0           # مؤشرات فنية (RSI, EMA, ATR, MACD, etc.)
+# ── HTTP & API ────────────────────────────────────────────────────────────
+requests==2.32.3
 
-# ── HTTP & API Clients ────────────────────────────────────────────────────
-requests==2.32.3              # طلبات HTTP متزامنة (للـ APIs)
-aiohttp==3.9.5                # طلبات HTTP غير متزامنة (Async)
-httpx==0.27.0                 # بديل حديث لـ requests مع HTTP/2
+# ── Environment ───────────────────────────────────────────────────────────
+python-dotenv==1.0.1
 
-# ── Rate Limiting & Retry ─────────────────────────────────────────────────
-tenacity==8.3.0               # Retry logic مع Exponential Backoff
-ratelimit==2.2.1              # Rate limiting decorator
-
-# ── Caching ────────────────────────────────────────────────────────────────
-cachetools==5.3.3             # تخزين مؤقت متقدم (TTLCache, LRUCache)
-
-# ── Telegram Bot ──────────────────────────────────────────────────────────
-python-telegram-bot==21.3     # Telegram Bot API
-telegram-text==0.2.0          # تنسيق رسائل Telegram
-
-# ── Scheduling & Automation ───────────────────────────────────────────────
-schedule==1.2.2               # جدولة المهام (Fallback محلي)
-apscheduler==3.10.4           # جدولة متقدمة (Persistent Jobs)
-
-# ── Logging & Monitoring ──────────────────────────────────────────────────
-loguru==0.7.2                 # logging احترافي أفضل من logging العادي
-rich==13.7.1                  # تنسيق إخراج الـ console بألوان جميلة
-
-# ── Backtesting & Evaluation ─────────────────────────────────────────────
-vectorbt==0.26.0              # backtesting عالي الأداء
-empyrical==0.5.5              # مقاييس أداء مالي (Sharpe, Drawdown, etc.)
-
-# ── Data Storage ──────────────────────────────────────────────────────────
-sqlite-utils==3.36            # SQLite للـ storage البسيط
-tinydb==5.1.0                 # قاعدة بيانات JSON خفيفة
-
-# ── Utilities ─────────────────────────────────────────────────────────────
-pytz==2024.1                  # معالجة التوقيتات الزمنية
-python-dateutil==2.9.0        # معالجة التواريخ
-orjson==3.10.3                # JSON سريع (بديل لـ json العادي)
-
-# ── Development & Testing ─────────────────────────────────────────────────
-pytest==8.2.2                 # إطار الاختبار
-pytest-asyncio==0.23.7        # دعم asyncio في pytest
-pytest-cov==5.0.0             # تغطية الاختبار
-black==24.4.2                 # منسق الكود (Code Formatter)
-ruff==0.4.8                   # Linter سريع
-mypy==1.10.0                  # Type checking
+# ── Logging ──────────────────────────────────────────────────────────────
+loguru==0.7.2
 
 # ═══════════════════════════════════════════════════════════════════════════
-# ملاحظات مهمة:
-# ═══════════════════════════════════════════════════════════════════════════
-#
-# 1. جميع المكتبات متاحة مجاناً على PyPI
-# 2. تم اختيار إصدارات مستقرة (stable releases)
-# 3. Binance API غير مستخدمة (محظورة على GitHub Actions في بعض المناطق)
-# 4. CoinGlass قد يحتاج مفاتيح مدفوعة - نستخدم Coinalyze كبديل مجاني
-# 5. MEXC Public API لا تحتاج مفاتيح للبيانات العامة
-#
-# التثبيت:
-#   pip install -r requirements.txt
-#
-# للتطوير:
-#   pip install -r requirements.txt
-#   pip install pytest pytest-asyncio pytest-cov black ruff mypy
-#
+# ملاحظات:
+# - جميع المكتبات مستقرة ومتوافقة مع Python 3.11
+# - المؤشرات الفنية تُحسب يدوياً (indicators/technical.py)
+# - مكتبات Backtesting ستُضاف في مرحلة لاحقة
 # ═══════════════════════════════════════════════════════════════════════════
