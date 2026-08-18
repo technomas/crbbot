@@ -1318,10 +1318,7 @@ def format_score_breakdown(breakdown: Dict[str, float]) -> str:
 # ============================================================================
 
 if __name__ == "__main__":
-    logging.basicConfig(
-        level=logging.INFO,
-        format="%(asctime)s - %(levelname)s - %(message)s"
-    )
-    
-    print("=" * 70)
-    print("🎯 Signal Scoring Engine - Test (Na
+    logging.basicConfig(level=logging.INFO)
+    print("Scoring Engine OK")
+    engine = create_default_engine()
+    print("Weights total:", engine.weights.total())
