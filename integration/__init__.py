@@ -1,9 +1,9 @@
 """
 Crypto Signal Bot - Integration Module
-========================================
-خط الإنتاج الذي يجمع جميع المكونات
 """
 
 from .pipeline import SignalPipeline
+from .scanner import SymbolScanner
+from .runner import SignalRunner
 
-__all__ = ["SignalPipeline"]
+__all__ = ["SignalPipeline", "SymbolScanner", "SignalRunner"]
