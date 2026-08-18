@@ -20,7 +20,7 @@ import json
 import logging
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
-from typing import List, Dict, Optional
+from typing import List, Dict, Optional, Tuple
 
 from strategy.scoring import SignalResult, SignalDecision
 
@@ -260,9 +260,6 @@ class CooldownManager:
         """تسجيل إرسال إشارة (يتم عبر mark_sent)"""
         self.store.mark_sent(symbol)
 
-
-# استيراد Tuple
-from typing import Tuple
 
 
 # ═══════════════════════════════════════════════════════════════════════════
