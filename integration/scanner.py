@@ -96,7 +96,11 @@ class SymbolScanner:
                 # استبعاد stablecoins
                 if self._is_stablecoin(symbol):
                     continue
-                
+
+                # استبعاد الرموز ذات الصيغ الغريبة (أقواس، رموز خاصة)
+                if "(" in symbol or ")" in symbol:
+                    continue
+                    
                 # استبعاد المحظورة
                 if self._is_excluded(symbol):
                     continue
