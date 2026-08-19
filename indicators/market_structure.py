@@ -10,7 +10,7 @@ Crypto Signal Bot - Market Structure Analysis
 """
 
 import pandas as pd
-from typing import List, Tuple, Dict, Optional
+from typing import List, Tuple, Dict, Optional, Any
 import logging
 
 logger = logging.getLogger(__name__)
