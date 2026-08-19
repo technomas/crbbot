@@ -1043,15 +1043,28 @@ class ScoringEngine:
         # 5. Market Regime OK
         passed_checks.append("MARKET_REGIME_OK")
         
-        # 6. No Strong Resistance Near
+        # 6. No Strong Resistance blocking TP1
+        # نرفض فقط إذا كانت أقرب مقاومة فوق السعر أقرب من هدف TP1
+        # (أي أن المقاومة تسد طريق الهدف الأول) — وليس لمجرد وجود مقاومة قريبة
         if data.resistance_levels and levels["entry"]:
-            close_resistances = [r for r in data.resistance_levels
-                                 if levels["entry"] < r < levels["entry"] * 1.03]
-            if close_resistances:
-                passed = False
-                failed_checks.append("STRONG_RESISTANCE_NEARBY")
+            entry = levels["entry"]
+            tp1 = levels["tp1"]
+            
+            above = [r for r in data.resistance_levels if r > entry]
+            
+            if above and tp1:
+                nearest_resistance = min(above)
+                
+                # رفض فقط إذا كانت المقاومة قبل TP1 (تسد الطريق)
+                if nearest_resistance < tp1:
+                    passed = False
+                    failed_checks.append("STRONG_RESISTANCE_NEARBY")
+                else:
+                    passed_checks.append("NO_NEAR_RESISTANCE")
             else:
                 passed_checks.append("NO_NEAR_RESISTANCE")
+        else:
+            passed_checks.append("NO_NEAR_RESISTANCE")
         
         return passed, passed_checks, failed_checks
     
