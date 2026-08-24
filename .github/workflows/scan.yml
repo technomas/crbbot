@@ -1,8 +1,8 @@
 name: Crypto signal scan
 on:
   workflow_dispatch:
-  schedule:
-    - cron: "7 * * * *"
+#  schedule:
+#    - cron: "7 * * * *"
 jobs:
   scan:
     runs-on: ubuntu-latest
