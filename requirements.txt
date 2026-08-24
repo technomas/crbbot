@@ -1,2 +1,0 @@
-# The core bot uses Python's standard library. Optional analysis dependencies:
-requests>=2.31,<3
