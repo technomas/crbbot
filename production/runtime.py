@@ -1,10 +1,10 @@
-
 from __future__ import annotations
 import logging
 import os
 
 from exchange.mexc import MEXCPublicClient
 from production.engine import ProductionAnalyzer
+from production.dynamic_scanner import DynamicMarketScanner
 from runtime.pipeline import SignalPipeline
 from runtime.signals import PersistentSignalRegistry
 from runtime.health import HealthState
@@ -17,10 +17,9 @@ LOGGER = logging.getLogger("pro_crypto_bot")
 
 
 class ProductionRuntime:
-    def __init__(self, config, analyzer=None, health=None, delivery=None):
+    def __init__(self, config, analyzer=None, health=None, delivery=None, scanner=None):
         self.config = config
         self.health = health or HealthState()
-
         if analyzer is None:
             client = MEXCPublicClient(
                 timeout=config.request_timeout_seconds,
@@ -29,79 +28,117 @@ class ProductionRuntime:
                 max_delay=float(os.getenv("MEXC_MAX_DELAY", "4")),
             )
             analyzer = ProductionAnalyzer(client=client)
-
         self.analyzer = analyzer
-
+        self.client = getattr(analyzer, "client", None)
+        self.scanner = scanner or DynamicMarketScanner(
+            self.client,
+            min_quote_volume=config.min_quote_volume,
+            liquidity_universe=config.liquidity_universe,
+            fast_candidates=config.fast_candidates,
+            final_candidates=config.final_candidates,
+            fast_candle_limit=config.fast_candle_limit,
+            max_spread_pct=config.max_spread_pct,
+            blacklist=config.market_blacklist,
+        )
         state_path = os.getenv("SIGNAL_STATE_FILE", "state/signal_state.json")
         self.pipeline = SignalPipeline(
             data_feed=None,
             analyzer=self._analyze,
             signal_registry=PersistentSignalRegistry(
-                state_path,
-                config.dedup_ttl_seconds,
-                config.cooldown_seconds,
+                state_path, config.dedup_ttl_seconds, config.cooldown_seconds
             ),
             health=self.health,
         )
-
         self.delivery = delivery or SignalDeliveryService(
             TelegramDelivery(
-                TelegramClient(
-                    TelegramEnv.from_env().client_config(),
-                    logger=LOGGER,
-                ),
+                TelegramClient(TelegramEnv.from_env().client_config(), logger=LOGGER),
                 logger=LOGGER,
-            ),
-            health=self.health,
+            ), health=self.health,
         )
 
     def _analyze(self, symbol, market_unused):
         return self.analyzer.analyze(symbol)
 
-    def scan_symbols(self, symbols):
+    def _deliver_results(self, symbols):
         results = []
-
         for symbol in symbols:
             try:
                 result = self.pipeline.scan_symbol(symbol, timeframes=(), limit=0)
-
                 if result.status == "APPROVED":
                     delivery = self.delivery.deliver(result)
-
                     if delivery.sent:
                         self.pipeline.mark_sent(result.signal)
-                        results.append(
-                            (symbol, "APPROVED", True, None)
-                        )
+                        results.append((symbol, "APPROVED", True, None))
                     else:
-                        # IMPORTANT: the registry remains PENDING, so the
-                        # exact signal can be retried on the next scheduled run.
-                        results.append(
-                            (symbol, "APPROVED", False, delivery.error)
-                        )
+                        results.append((symbol, "APPROVED", False, delivery.error))
                 else:
-                    results.append(
-                        (symbol, result.status, result.reason)
-                    )
-
+                    results.append((symbol, result.status, result.reason))
             except Exception as exc:
                 LOGGER.exception("Scan failed for %s: %s", symbol, exc)
                 results.append((symbol, "ERROR", str(exc)))
+        return results
 
+    def scan_symbols(self, symbols):
+        return self._deliver_results(symbols[: self.config.max_symbols_per_scan])
+
+    def scan_dynamic(self):
+        candidates = self.scanner.discover()
+        if not candidates:
+            LOGGER.info("Dynamic scanner found no viable candidates")
+            return []
+
+        # Deep analysis uses the existing MTF/scoring/risk engine. We do this
+        # for the fast-ranked pool, then only send the strongest approved
+        # signals, up to FINAL_CANDIDATES.
+        deep_symbols = [c.symbol for c in candidates]
+        deep_results = []
+        approved = []
+        for symbol in deep_symbols:
+            try:
+                result = self.pipeline.scan_symbol(symbol, timeframes=(), limit=0)
+                deep_results.append((symbol, result))
+                if result.status == "APPROVED":
+                    approved.append(result)
+            except Exception as exc:
+                LOGGER.exception("Deep scan failed for %s: %s", symbol, exc)
+                deep_results.append((symbol, None))
+
+        approved.sort(
+            key=lambda r: float((r.signal or {}).get("score", 0) or 0), reverse=True
+        )
+        selected = approved[: self.config.final_candidates]
+        selected_ids = {r.symbol for r in selected}
+
+        results = []
+        for symbol, result in deep_results:
+            if result is None:
+                results.append((symbol, "ERROR", "deep scan exception"))
+                continue
+            if result.status != "APPROVED":
+                results.append((symbol, result.status, result.reason))
+                continue
+            if symbol not in selected_ids:
+                # The signal was reserved by the pipeline; release it because
+                # it was not among the final ranked opportunities this run.
+                self.pipeline.registry.release(result.signal)
+                results.append((symbol, "RANKED_OUT", "approved but outside final candidate set"))
+                continue
+            delivery = self.delivery.deliver(result)
+            if delivery.sent:
+                self.pipeline.mark_sent(result.signal)
+                results.append((symbol, "APPROVED", True, None))
+            else:
+                results.append((symbol, "APPROVED", False, delivery.error))
         return results
 
 
 def configured_symbols(config):
     raw = os.getenv("SYMBOLS", "").strip()
     if not raw:
-        raise ValueError(
-            "SYMBOLS must be configured, e.g. BTCUSDT,ETHUSDT"
-        )
-
+        raise ValueError("SYMBOLS must be configured for manual scan mode")
     symbols = []
     for value in raw.split(","):
         symbol = value.strip().upper()
         if symbol and symbol not in symbols:
             symbols.append(symbol)
-
-    return symbols[:config.max_symbols_per_scan]
+    return symbols[: config.max_symbols_per_scan]
