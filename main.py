@@ -93,40 +93,31 @@ def telegram_test():
 
 def production_scan():
     config = RuntimeConfig.from_env()
-    symbols = _require_symbols()
     runtime = ProductionRuntime(config=config)
     run_id = uuid.uuid4().hex[:12]
-
+    symbols_count = config.liquidity_universe if config.scan_mode == "dynamic" else len(_require_symbols())
     LOGGER.info(
-        "Production scan started run_id=%s symbols=%d",
-        run_id,
-        len(symbols),
+        "Production scan started run_id=%s mode=%s universe=%d",
+        run_id, config.scan_mode, symbols_count,
     )
-
-    results = runtime.scan_symbols(symbols)
+    if config.scan_mode == "dynamic":
+        results = runtime.scan_dynamic()
+    else:
+        results = runtime.scan_symbols(_require_symbols())
 
     approved = sent = failed = 0
     for item in results:
         if len(item) >= 4 and item[1] == "APPROVED":
             approved += 1
-            if item[2]:
-                sent += 1
-            else:
-                failed += 1
+            if item[2]: sent += 1
+            else: failed += 1
         elif len(item) >= 2 and item[1] == "ERROR":
             failed += 1
 
     LOGGER.info(
         "Production scan finished run_id=%s total=%d approved=%d sent=%d failed=%d",
-        run_id,
-        len(results),
-        approved,
-        sent,
-        failed,
+        run_id, len(results), approved, sent, failed,
     )
-
-    # A scan with one or more processing failures should fail the Action so
-    # monitoring can detect it. A clean scan with zero signals is successful.
     return 1 if failed else 0
 
 
