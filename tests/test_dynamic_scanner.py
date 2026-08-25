@@ -37,7 +37,9 @@ class TestDynamicScanner(unittest.TestCase):
         c=FakeClient()
         s=DynamicMarketScanner(c,min_quote_volume=1_000_000,liquidity_universe=200,fast_candidates=10)
         result=s.discover()
-        self.assertEqual([x.symbol for x in result], ["AAAUSDT"])
+        # DDD is below the preferred liquidity floor but remains discoverable
+        # after a bounded soft penalty; leveraged CCC is still excluded.
+        self.assertEqual([x.symbol for x in result], ["DDDUSDT", "AAAUSDT"])
         self.assertGreater(result[0].fast_score, 0)
 
 
@@ -66,5 +68,30 @@ class TestDynamicScanner(unittest.TestCase):
         s=DynamicMarketScanner(c,min_quote_volume=1_000_000,fast_candidates=10)
         s.discover()
         self.assertEqual(sum(1 for x in c.calls if x[0]=="spread"),0)
+
+    def test_wide_spread_is_penalized_not_rejected(self):
+        c=FakeClient()
+        c.tickers=[{
+            "symbol":"WIDEUSDT","quoteVolume":"5000000",
+            "priceChangePercent":"2","bidPrice":"99","askPrice":"101",
+        }]
+        scanner=DynamicMarketScanner(c,min_quote_volume=1_000_000,fast_candidates=10)
+        result=scanner.discover()
+        self.assertEqual([x.symbol for x in result], ["WIDEUSDT"])
+
+    def test_early_accumulation_gets_speculative_tier(self):
+        c=FakeClient()
+        c.tickers=[{
+            "symbol":"EARLYUSDT","quoteVolume":"5000000",
+            "priceChangePercent":"1","bidPrice":"99.99","askPrice":"100.01",
+        }]
+        # Flat closes keep the market near its local high and the last candle
+        # supplies the volume impulse.
+        result=DynamicMarketScanner(
+            c, min_quote_volume=1_000_000, min_fast_score=100
+        ).discover()
+        candidate=result[0]
+        self.assertEqual(candidate.signal_tier, "EARLY_SPECULATIVE")
+        self.assertEqual(candidate.position_size_multiplier, 0.5)
 
 if __name__=="__main__": unittest.main()
