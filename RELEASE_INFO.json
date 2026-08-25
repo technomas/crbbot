@@ -14,5 +14,5 @@
     "mexc_retry",
     "production_runtime_wiring"
   ],
-  "default_max_symbols": 200
+  "default_max_symbols": 20
 }
