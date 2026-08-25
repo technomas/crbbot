@@ -40,12 +40,12 @@ class DynamicMarketScanner:
         client,
         min_quote_volume: float = 1_000_000.0,
         liquidity_universe: int = 200,
-        fast_candidates: int = 45,  # Increased to 45 to allow top 40-50 for deep analysis
+        fast_candidates: int = 45,  # Increased to 45
         final_candidates: int = 5,
         fast_candle_limit: int = 48,
-        max_spread_pct_optimal: float = 0.50,   # Soft penalty starts here
-        max_spread_pct_hard_reject: float = 1.00, # Hard reject only above 1.0%
-        min_fast_score: float = 12.0,           # Lowered to 12.0 for high-recall discovery
+        max_spread_pct: float = 0.50,  # <--- تم إرجاع الاسم القديم هنا للتوافق مع runtime.py
+        max_spread_pct_hard_reject: float = 1.00, # <--- المتغير الجديد
+        min_fast_score: float = 12.0,            # Lowered to 12.0
         blacklist: Iterable[str] | None = None,
     ):
         self.client = client
@@ -54,15 +54,17 @@ class DynamicMarketScanner:
         self.fast_candidates = max(1, int(fast_candidates))
         self.final_candidates = max(1, int(final_candidates))
         self.fast_candle_limit = max(24, int(fast_candle_limit))
-        self.max_spread_pct_optimal = float(max_spread_pct_optimal)
+        
+        # ربط الاسم القديم بالمتغير الداخلي الجديد
+        self.max_spread_pct_optimal = float(max_spread_pct) 
         self.max_spread_pct_hard_reject = float(max_spread_pct_hard_reject)
+        
         self.min_fast_score = float(min_fast_score)
         self.blacklist = {
             str(symbol).strip().upper()
             for symbol in (blacklist or ())
             if str(symbol).strip()
         }
-
     def _symbol_allowed(self, symbol: str) -> bool:
         symbol = symbol.upper().strip()
         if symbol in self.blacklist:
