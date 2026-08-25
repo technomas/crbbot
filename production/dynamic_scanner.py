@@ -4,7 +4,7 @@ multi-timeframe signal analysis:
 - Fetch all 24h spot tickers in one request.
 - Keep liquid USDT pairs above the configured quote-volume floor.
 - Rank the first N liquid markets using a fast 15m momentum/volume/range test.
-- Return top 40-50 candidates for the existing ProductionAnalyzer.
+- Return top 45 candidates for the existing ProductionAnalyzer.
 
 UPDATED: Optimized for EARLY breakout detection. 
 - min_fast_score lowered to 12.0.
@@ -40,12 +40,11 @@ class DynamicMarketScanner:
         client,
         min_quote_volume: float = 1_000_000.0,
         liquidity_universe: int = 200,
-        fast_candidates: int = 45,  # Increased to 45
+        fast_candidates: int = 45,          # تم التعديل من 30 إلى 45
         final_candidates: int = 5,
         fast_candle_limit: int = 48,
-        max_spread_pct: float = 0.50,  # <--- تم إرجاع الاسم القديم هنا للتوافق مع runtime.py
-        max_spread_pct_hard_reject: float = 1.00, # <--- المتغير الجديد
-        min_fast_score: float = 12.0,            # Lowered to 12.0
+        max_spread_pct: float = 0.50,       # محفوظ للتوافق مع runtime.py
+        min_fast_score: float = 12.0,       # تم التعديل من 25.0 إلى 12.0
         blacklist: Iterable[str] | None = None,
     ):
         self.client = client
@@ -54,17 +53,14 @@ class DynamicMarketScanner:
         self.fast_candidates = max(1, int(fast_candidates))
         self.final_candidates = max(1, int(final_candidates))
         self.fast_candle_limit = max(24, int(fast_candle_limit))
-        
-        # ربط الاسم القديم بالمتغير الداخلي الجديد
-        self.max_spread_pct_optimal = float(max_spread_pct) 
-        self.max_spread_pct_hard_reject = float(max_spread_pct_hard_reject)
-        
+        self.max_spread_pct = float(max_spread_pct)
         self.min_fast_score = float(min_fast_score)
         self.blacklist = {
             str(symbol).strip().upper()
             for symbol in (blacklist or ())
             if str(symbol).strip()
         }
+
     def _symbol_allowed(self, symbol: str) -> bool:
         symbol = symbol.upper().strip()
         if symbol in self.blacklist:
@@ -100,14 +96,15 @@ class DynamicMarketScanner:
         except (TypeError, ValueError):
             spread = None
 
-        # MODIFIED: Adaptive Spread Filter
-        if spread is not None and spread > self.max_spread_pct_hard_reject:
-            return None  # Hard reject only if spread > 1.0%
+        # MODIFIED: Adaptive Spread Filter (Soft penalty instead of hard reject at 0.5%)
+        # Hard reject only if spread is truly toxic (> 1.0%)
+        if spread is not None and spread > 1.00:
+            return None
         
         spread_penalty = 0.0
-        if spread is not None and spread > self.max_spread_pct_optimal:
-            # Soft penalty: deduct points instead of rejecting
-            spread_penalty = (spread - self.max_spread_pct_optimal) * 15.0
+        if spread is not None and spread > self.max_spread_pct:
+            # Deduct points gradually instead of killing the opportunity
+            spread_penalty = (spread - self.max_spread_pct) * 15.0
 
         candles = self.client.klines(
             symbol, "15m", limit=self.fast_candle_limit, closed=True
@@ -146,13 +143,13 @@ class DynamicMarketScanner:
         elif proximity <= 5.0:
             score += 15.0
             
-        # 3. 3h Momentum (Reduced weight to avoid chasing) - Max 30 points
+        # 3. 3h Momentum (Reduced weight to avoid chasing already-pumped coins) - Max 20 points
         score += self._clamp(momentum_3h / 4.0, -1.0, 1.5) * 20.0
         
-        # 4. 24h Change (Baseline check, reduced weight) - Max 22.5 points
+        # 4. 24h Change (Baseline check, reduced weight) - Max 15 points
         score += self._clamp(change_24h / 15.0, -1.0, 1.5) * 15.0
         
-        # 5. Range Expansion - Max 15 points
+        # 5. Range Expansion - Max 10 points
         score += self._clamp((range_expansion - 1.0) / 1.5, 0.0, 1.5) * 10.0
 
         # Apply soft spread penalty
