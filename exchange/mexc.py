@@ -117,6 +117,18 @@ class MEXCPublicClient:
                 self.sleep(delay)
         raise last
 
+    def ticker_24h_all(self):
+        """Return all public 24h spot tickers in one API request."""
+        key = ("ticker24h_all",)
+        cached = self.cache.get(key)
+        if cached is not None:
+            return cached
+        data = self._get_json("/api/v3/ticker/24hr", {})
+        if not isinstance(data, list):
+            raise ExchangeError("MEXC all-ticker response is not a list")
+        self.cache.set(key, data)
+        return data
+
     def ticker_24h(self, symbol):
         key = ("ticker24h", symbol.upper())
         cached = self.cache.get(key)
