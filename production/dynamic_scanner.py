@@ -6,10 +6,10 @@ multi-timeframe signal analysis:
 - Rank the first N liquid markets using a fast 15m momentum/volume/range test.
 - Return top 45 candidates for the existing ProductionAnalyzer.
 
-UPDATED: Optimized for EARLY breakout detection. 
-- min_fast_score lowered to 12.0.
-- Adaptive spread filter (penalty 0.5-1.0%, reject > 1.0%).
-- Rebalanced scoring to favor Volume and Proximity over raw price pumps.
+UPDATED: Optimized for EARLY breakout detection.
+- Fast screening uses a lower recall-oriented threshold plus an accumulation bypass.
+- Spread and marginal liquidity are scored as friction, not automatic opportunity rejects.
+- Rebalanced scoring explicitly rewards volume, consolidation, and breakout proximity.
 - Conditional penalty for >25% gain only if volume is weak.
 """
 from __future__ import annotations
@@ -20,7 +20,9 @@ from typing import Iterable
 
 LOGGER = logging.getLogger(__name__)
 
-_LEVERAGED_SUFFIX = re.compile(r"^(?:2|3|4|5|10|20|25|50|100)L$|^(?:2|3|4|5|10|20|25|50|100)S$", re.I)
+_LEVERAGED_SUFFIX = re.compile(
+    r"(?:2|3|4|5|10|20|25|50|100)(?:L|S)$", re.I
+)
 _STABLE_BASES = {"USDT", "USDC", "USDE", "FDUSD", "TUSD", "DAI", "USDD", "PYUSD", "USD1"}
 
 @dataclass(frozen=True)
@@ -33,6 +35,9 @@ class MarketCandidate:
     momentum_3h_pct: float | None = None
     range_expansion: float | None = None
     breakout_proximity_pct: float | None = None
+    consolidation_ratio: float | None = None
+    signal_tier: str = "STANDARD"
+    position_size_multiplier: float = 1.0
 
 class DynamicMarketScanner:
     def __init__(
@@ -44,7 +49,7 @@ class DynamicMarketScanner:
         final_candidates: int = 5,
         fast_candle_limit: int = 48,
         max_spread_pct: float = 0.50,       # محفوظ للتوافق مع runtime.py
-        min_fast_score: float = 12.0,       # تم التعديل من 25.0 إلى 12.0
+        min_fast_score: float = 12.0,       # recall-oriented; deep risk gates remain unchanged
         blacklist: Iterable[str] | None = None,
     ):
         self.client = client
@@ -85,8 +90,17 @@ class DynamicMarketScanner:
         except (TypeError, ValueError):
             return None
 
-        if quote_volume < self.min_quote_volume:
+        # Keep a small-liquidity safety floor, but do not make the configured
+        # preference an absolute rejection. This lets exceptional accumulation
+        # setups survive with a score deduction while avoiding micro-markets.
+        liquidity_floor = max(100_000.0, self.min_quote_volume * 0.25)
+        if quote_volume < liquidity_floor:
             return None
+        liquidity_penalty = self._clamp(
+            (self.min_quote_volume - quote_volume) / self.min_quote_volume * 8.0,
+            0.0,
+            8.0,
+        )
 
         try:
             bid = float(ticker.get("bidPrice", 0) or 0)
@@ -96,15 +110,13 @@ class DynamicMarketScanner:
         except (TypeError, ValueError):
             spread = None
 
-        # MODIFIED: Adaptive Spread Filter (Soft penalty instead of hard reject at 0.5%)
-        # Hard reject only if spread is truly toxic (> 1.0%)
-        if spread is not None and spread > 1.00:
-            return None
-        
+        # A wide spread is execution friction, not proof that the setup is bad.
+        # Keep the penalty bounded so strong accumulation can still be ranked.
         spread_penalty = 0.0
         if spread is not None and spread > self.max_spread_pct:
-            # Deduct points gradually instead of killing the opportunity
-            spread_penalty = (spread - self.max_spread_pct) * 15.0
+            spread_penalty = self._clamp(
+                (spread - self.max_spread_pct) * 15.0, 0.0, 30.0
+            )
 
         candles = self.client.klines(
             symbol, "15m", limit=self.fast_candle_limit, closed=True
@@ -127,38 +139,55 @@ class DynamicMarketScanner:
         
         avg_range = sum(ranges[-21:-1]) / 20.0
         range_expansion = ranges[-1] / avg_range if avg_range > 0 else 0.0
+        baseline_range = sum(ranges[-21:-7]) / 14.0
+        consolidation_range = sum(ranges[-7:-1]) / 6.0
+        consolidation_ratio = (
+            consolidation_range / baseline_range if baseline_range > 0 else 1.0
+        )
         
         recent_high = max(closes[-21:])
         proximity = ((recent_high - price) / price) * 100.0 if price else 999.0
 
-        # MODIFIED: Rebalanced 100-point fast opportunity score for EARLY detection
+        # Rebalanced 100-point fast opportunity score. The largest weights are
+        # leading indicators; momentum and 24h change are confirmation only.
         score = 0.0
         
-        # 1. Volume Ratio (King of early breakouts) - Max 30 points
-        score += self._clamp((volume_ratio - 1.0) / 1.5, 0.0, 2.0) * 30.0
+        # 1. Volume Ratio - Max 30 points
+        score += self._clamp((volume_ratio - 1.0) / 1.5, 0.0, 1.0) * 30.0
         
-        # 2. Breakout Proximity (Reward tight consolidation near highs) - Max 25 points
+        # 2. Breakout Proximity - Max 25 points
         if proximity <= 2.0:
             score += 25.0
         elif proximity <= 5.0:
             score += 15.0
-            
-        # 3. 3h Momentum (Reduced weight to avoid chasing already-pumped coins) - Max 20 points
-        score += self._clamp(momentum_3h / 4.0, -1.0, 1.5) * 20.0
-        
-        # 4. 24h Change (Baseline check, reduced weight) - Max 15 points
-        score += self._clamp(change_24h / 15.0, -1.0, 1.5) * 15.0
-        
-        # 5. Range Expansion - Max 10 points
-        score += self._clamp((range_expansion - 1.0) / 1.5, 0.0, 1.5) * 10.0
 
-        # Apply soft spread penalty
-        score -= spread_penalty
+        # 3. Tight consolidation before expansion - Max 20 points
+        score += self._clamp((1.15 - consolidation_ratio) / 0.45, 0.0, 1.0) * 20.0
+
+        # 4. 3h Momentum - Max 10 points
+        score += self._clamp(momentum_3h / 4.0, -1.0, 1.0) * 10.0
+        
+        # 5. 24h Change - Max 7 points; avoid selecting only yesterday's pumps
+        score += self._clamp(change_24h / 15.0, -1.0, 1.0) * 7.0
+        
+        # 6. Current range expansion - Max 8 points
+        score += self._clamp((range_expansion - 1.0) / 1.5, 0.0, 1.0) * 8.0
+
+        # Apply bounded market-friction penalties.
+        score -= spread_penalty + liquidity_penalty
 
         # MODIFIED: Conditional penalty for parabolic moves ONLY if volume doesn't support it
         # This allows "Active Breakouts" with strong volume to pass without penalty
         if change_24h > 25.0 and volume_ratio < 2.0:
             score -= min(15.0, (change_24h - 25.0) * 0.5)
+
+        early_setup = (
+            volume_ratio >= 1.5
+            and proximity <= 3.5
+            and consolidation_ratio <= 1.05
+        )
+        tier = "EARLY_SPECULATIVE" if early_setup and score < self.min_fast_score else "STANDARD"
+        size_multiplier = 0.5 if tier == "EARLY_SPECULATIVE" else 1.0
 
         return MarketCandidate(
             symbol=symbol,
@@ -169,6 +198,9 @@ class DynamicMarketScanner:
             momentum_3h_pct=round(momentum_3h, 4),
             range_expansion=round(range_expansion, 4),
             breakout_proximity_pct=round(proximity, 4),
+            consolidation_ratio=round(consolidation_ratio, 4),
+            signal_tier=tier,
+            position_size_multiplier=size_multiplier,
         )
 
     def discover(self) -> list[MarketCandidate]:
@@ -184,7 +216,9 @@ class DynamicMarketScanner:
                 volume = float(ticker.get("quoteVolume", 0) or 0)
             except (TypeError, ValueError):
                 continue
-            if volume >= self.min_quote_volume:
+            # The configured value is a preference, not a hard opportunity
+            # reject. _fast_features applies the safety floor and penalty.
+            if volume >= max(100_000.0, self.min_quote_volume * 0.25):
                 liquid.append((symbol, volume, ticker))
 
         liquid.sort(key=lambda row: row[1], reverse=True)
@@ -202,11 +236,12 @@ class DynamicMarketScanner:
                 if candidate is None:
                     continue
                 
-                # MODIFIED: Early Breakout Bypass
-                # Allow coins with score < 12 IF they show strong early accumulation signs
+                # Early Breakout Bypass: strong accumulation near resistance gets
+                # into deep analysis even when the blended score is modest.
                 is_early_breakout = (
                     candidate.volume_ratio is not None and candidate.volume_ratio >= 1.8 and
-                    candidate.breakout_proximity_pct is not None and candidate.breakout_proximity_pct <= 2.5
+                    candidate.breakout_proximity_pct is not None and candidate.breakout_proximity_pct <= 3.5 and
+                    candidate.consolidation_ratio is not None and candidate.consolidation_ratio <= 1.05
                 )
                 
                 if candidate.fast_score >= self.min_fast_score or is_early_breakout:
