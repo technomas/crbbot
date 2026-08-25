@@ -1,7 +1,0 @@
-production/dynamic_scanner.py
-production/runtime.py
-runtime/config.py
-.github/workflows/production-scan.yml
-.env.example
-tests/test_dynamic_scanner.py
-PHASE10_BLACKLIST_UPDATE.md
