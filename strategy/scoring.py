@@ -154,15 +154,24 @@ class ScoringEngine:
         # Required market price
         checks.append(("price", self._current_price(data) is not None, 1.5))
 
-        # Timeframes. The actual project can expose indicators/swing data under
-        # multiple containers, so check for at least one meaningful data source.
-        for tf in self.REQUIRED_TIMEFRAMES:
+        # Adaptive history: 15m/1h/4h are mandatory for the new-listing
+        # profile. 1d/1w are optional when the exchange has not accumulated
+        # enough candles yet.
+        history=_get(_get(data,"extra",{}) or {},"history_profile",{})
+        adaptive=isinstance(history,dict) and history.get("mode")=="ADAPTIVE_NEW_LISTING"
+        required_tfs=("15m","1h","4h") if adaptive else self.REQUIRED_TIMEFRAMES
+        optional_tfs=("1d","1w") if adaptive else ()
+        for tf in required_tfs:
             found=False
             for container in ("ema_fast","ema_slow","rsi","atr","closes","close"):
                 v=self._tf_value(data,container,tf,None)
                 if v is not None:
                     found=True; break
             checks.append((tf,found,1.0))
+        # Optional higher timeframes are intentionally not part of the
+        # completeness denominator for adaptive/new-listing analysis. Their
+        # absence is surfaced in the signal warnings, never converted into a
+        # synthetic bearish value or an automatic rejection.
 
         # Optional external context
         for name in ("funding_rate","open_interest_change_24h","btc_dominance",

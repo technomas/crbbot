@@ -158,6 +158,7 @@ class ProductionSignal:
     source_candle: int
     data_quality: float
     category_scores: Dict[str,float]
+    history_profile: Dict = None
 
     def to_dict(self): return asdict(self)
 
@@ -165,6 +166,10 @@ class ProductionSignal:
 class ProductionAnalyzer:
     TIMEFRAMES=("15m","1h","4h","1d","1w")
     LIMITS={"15m":300,"1h":300,"4h":300,"1d":300,"1w":150}
+    # Mandatory profile for all listings. Daily/weekly history is optional
+    # for adaptive/new-listing analysis.
+    MANDATORY_MINIMUMS={"15m":100,"1h":100,"4h":50}
+    OPTIONAL_MINIMUMS={"1d":30,"1w":30}
 
     def __init__(self, client=None, scoring=None, risk=None, context=None):
         self.client=client or MEXCPublicClient()
@@ -176,16 +181,30 @@ class ProductionAnalyzer:
 
     def _fetch(self,symbol,now_ms):
         result={}
+        history_profile={}
+        missing=[]
         for tf in self.TIMEFRAMES:
-            result[tf]=self.client.klines(symbol,tf,self.LIMITS[tf],now_ms=now_ms,closed=True)
-            minimum=200 if tf!="1w" else 100
-            if len(result[tf])<minimum:
-                raise ValueError(f"{symbol} {tf}: only {len(result[tf])} closed candles; need {minimum}")
-        return result
+            rows=self.client.klines(symbol,tf,self.LIMITS[tf],now_ms=now_ms,closed=True)
+            result[tf]=rows
+            minimum=self.MANDATORY_MINIMUMS.get(tf,self.OPTIONAL_MINIMUMS.get(tf,30))
+            available=len(rows)
+            if tf in self.MANDATORY_MINIMUMS:
+                if available < minimum:
+                    raise ValueError(f"{symbol} {tf}: only {available} closed candles; need {minimum}")
+                history_profile[tf]="FULL"
+            else:
+                if available >= minimum:
+                    history_profile[tf]="AVAILABLE"
+                else:
+                    result[tf]=[]
+                    history_profile[tf]="UNAVAILABLE"
+                    missing.append(tf)
+        mode="FULL_HISTORY" if not missing else "ADAPTIVE_NEW_LISTING"
+        return result, {"mode":mode,"profile":history_profile,"missing":missing}
 
     def _btc_regime(self,now_ms):
         if self._btc_mtf is not None: return self._btc_mtf
-        btc=self._fetch("BTCUSDT",now_ms)
+        btc,_=self._fetch("BTCUSDT",now_ms)
         mapped={"1W":_ohlcv_dict(btc["1w"]),"1D":_ohlcv_dict(btc["1d"]),
                 "4H":_ohlcv_dict(btc["4h"]),"1H":_ohlcv_dict(btc["1h"]),
                 "15M":_ohlcv_dict(btc["15m"])}
@@ -195,10 +214,11 @@ class ProductionAnalyzer:
     def analyze(self,symbol,now_ms=None):
         now_ms=now_ms or int(time.time()*1000)
         symbol=symbol.upper().strip()
-        candles=self._fetch(symbol,now_ms)
-        mapped={"1W":_ohlcv_dict(candles["1w"]),"1D":_ohlcv_dict(candles["1d"]),
-                "4H":_ohlcv_dict(candles["4h"]),"1H":_ohlcv_dict(candles["1h"]),
-                "15M":_ohlcv_dict(candles["15m"])}
+        candles,history=self._fetch(symbol,now_ms)
+        mapped={}
+        for key,tf in (("1W","1w"),("1D","1d"),("4H","4h"),("1H","1h"),("15M","15m")):
+            if candles.get(tf):
+                mapped[key]=_ohlcv_dict(candles[tf])
         mtf=analyze_multi_timeframe(mapped)
 
         ticker=self.client.ticker_24h(symbol)
@@ -235,7 +255,7 @@ class ProductionAnalyzer:
         plan_input=SimpleNamespace(
             symbol=symbol,current_price=price,atr=atr_4h,atr_4h=atr_4h,atr_values={"4h":atr_4h},
             resistance_levels=resistances,
-            extra={"mtf_result":mtf},
+            extra={"mtf_result":mtf, "history_profile":history},
         )
         plan=self.risk.build_long_plan(plan_input)
 
@@ -258,7 +278,7 @@ class ProductionAnalyzer:
             stoch_k={k:v["stoch_k"] for k,v in ind.items()},
             atr_values={k:v["atr"] for k,v in ind.items()},
             higher_high=s4.higher_high,higher_low=s4.higher_low,
-            extra={"mtf_result":mtf},
+            extra={"mtf_result":mtf, "history_profile":history},
         )
         score=self.scoring.evaluate_signal(md)
         approved=(score.decision==SignalDecision.APPROVED.value and mtf.aligned_bullish and plan.valid)
@@ -268,6 +288,15 @@ class ProductionAnalyzer:
         if not mtf.aligned_bullish: warnings.append("Mandatory gate: MTF is not bullishly aligned")
         if not plan.valid: warnings.append(f"Mandatory gate: invalid trade plan: {plan.rejection_reason}")
 
+        if history["mode"] != "FULL_HISTORY":
+            reasons.insert(0, "🔥 Adaptive new-listing analysis: " + ", ".join(
+                f"{tf} available" for tf, status in history["profile"].items() if status != "UNAVAILABLE"
+            ))
+            warnings.append(
+                "Limited higher-timeframe history: " + ", ".join(history["missing"]) +
+                "; signal evaluated without unavailable timeframes"
+            )
+
         return ProductionSignal(
             symbol=symbol,score=score.final_score,confidence=score.confidence*100,
             grade=score.grade,decision=decision,approved=approved,
@@ -275,4 +304,5 @@ class ProductionAnalyzer:
             reasons=reasons,warnings=warnings,trade_plan=plan.to_dict(),
             source_candle=candles["15m"][-1].timestamp,
             data_quality=score.data_quality,category_scores=score.category_scores,
+            history_profile=history,
         )

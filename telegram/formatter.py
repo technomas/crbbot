@@ -31,6 +31,9 @@ def format_signal(signal: dict) -> str:
     confidence=signal.get("confidence", "N/A")
     grade=escape(str(signal.get("grade", "N/A")))
     regime=escape(str(signal.get("market_regime", "N/A")))
+    history=signal.get("history_profile") or {}
+    history_mode=str(history.get("mode", "FULL_HISTORY")).upper() if isinstance(history, dict) else "FULL_HISTORY"
+    history_label = "🔥 NEW-LISTING / ADAPTIVE" if history_mode == "ADAPTIVE_NEW_LISTING" else "✅ FULL HISTORY"
 
     plan=signal.get("trade_plan") or signal
     direction=escape(str(plan.get("direction", "LONG")))
@@ -60,6 +63,7 @@ def format_signal(signal: dict) -> str:
         f"🎯 <b>Confidence:</b> {escape(str(confidence))}%\n"
         f"🏆 <b>Grade:</b> {grade}\n"
         f"📈 <b>Regime:</b> {regime}\n"
+        f"🗂️ <b>History:</b> {escape(history_label)}\n"
         f"↕️ <b>Direction:</b> {direction}\n\n"
         "💰 <b>TRADE PLAN</b>\n"
         f"Entry: <code>{entry}</code>\n"

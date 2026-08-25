@@ -147,12 +147,24 @@ def analyze_multi_timeframe(
         elif r.trend == "BEARISH":
             bear_weight += w
 
-    total = bull_weight + bear_weight
+    # Adaptive alignment: optional higher timeframes must not make a new
+    # listing impossible to qualify simply because those candles do not yet
+    # exist. The mandatory production profile is 4H + 1H + 15M. For a full
+    # profile this preserves the original 8-weight threshold; for a partial
+    # profile it requires at least 60% of the available directional weight
+    # and a minimum bullish/bearish weight of 4.
+    total_available_weight = sum(weights.get(tf, 1) for tf in analyses)
+    directional_total = bull_weight + bear_weight
+    adaptive_threshold = max(4, math.ceil(total_available_weight * 0.60))
+    if total_available_weight >= 12:
+        adaptive_threshold = 8
+
+    total = directional_total
     confidence = abs(bull_weight - bear_weight) / total if total else 0.0
 
     return MTFAnalysisResult(
-        aligned_bullish=(bull_weight >= 8 and bull_weight > bear_weight),
-        aligned_bearish=(bear_weight >= 8 and bear_weight > bull_weight),
+        aligned_bullish=(bull_weight >= adaptive_threshold and bull_weight > bear_weight),
+        aligned_bearish=(bear_weight >= adaptive_threshold and bear_weight > bull_weight),
         bullish_count=sum(x.trend == "BULLISH" for x in analyses.values()),
         bearish_count=sum(x.trend == "BEARISH" for x in analyses.values()),
         neutral_count=sum(x.trend == "NEUTRAL" for x in analyses.values()),
