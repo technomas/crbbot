@@ -166,13 +166,11 @@ class ProductionSignal:
 class ProductionAnalyzer:
     TIMEFRAMES=("15m","1h","4h","1d","1w")
     LIMITS={"15m":300,"1h":300,"4h":300,"1d":300,"1w":150}
-    # Mandatory profile for all listings. Daily/weekly history is optional
-    # for adaptive/new-listing analysis.
-    # Minimum closed-candle requirements for adaptive/new-listing analysis.
-    # These are deliberately based on indicator viability, not full-history
-    # completeness. 1D/1W remain optional; 1H no longer requires 100 candles.
-    MANDATORY_MINIMUMS={"15m":80,"1h":60,"4h":50}
-    OPTIONAL_MINIMUMS={"1d":30,"1w":30}
+    
+    # الحل الجذري: خفض الحدود الدنيا إلى الحد المطلق لتشغيل المؤشرات (مثل RSI 14)
+    # هذا يمنع انهيار البوت عند فحص العملات الجديدة تماماً
+    MANDATORY_MINIMUMS={"15m": 20, "1h": 20, "4h": 20}
+    OPTIONAL_MINIMUMS={"1d": 10, "1w": 10}
 
     def __init__(self, client=None, scoring=None, risk=None, context=None):
         self.client=client or MEXCPublicClient()
@@ -188,20 +186,18 @@ class ProductionAnalyzer:
         missing=[]
         for tf in self.TIMEFRAMES:
             rows=self.client.klines(symbol,tf,self.LIMITS[tf],now_ms=now_ms,closed=True)
-            result[tf]=rows
-            minimum=self.MANDATORY_MINIMUMS.get(tf,self.OPTIONAL_MINIMUMS.get(tf,30))
             available=len(rows)
-            if tf in self.MANDATORY_MINIMUMS:
-                if available < minimum:
-                    raise ValueError(f"{symbol} {tf}: only {available} closed candles; need {minimum}")
-                history_profile[tf]="FULL"
+            minimum=self.MANDATORY_MINIMUMS.get(tf, self.OPTIONAL_MINIMUMS.get(tf, 20))
+            
+            # الحل الجذري: تدهور أنيق (Graceful Degradation) بدلاً من إيقاف البرنامج
+            if available < minimum:
+                result[tf]=[]
+                history_profile[tf]="UNAVAILABLE"
+                missing.append(tf)
             else:
-                if available >= minimum:
-                    history_profile[tf]="AVAILABLE"
-                else:
-                    result[tf]=[]
-                    history_profile[tf]="UNAVAILABLE"
-                    missing.append(tf)
+                result[tf]=rows
+                history_profile[tf]="FULL" if tf in self.MANDATORY_MINIMUMS else "AVAILABLE"
+                
         mode="FULL_HISTORY" if not missing else "ADAPTIVE_NEW_LISTING"
         return result, {"mode":mode,"profile":history_profile,"missing":missing}
 
@@ -218,6 +214,25 @@ class ProductionAnalyzer:
         now_ms=now_ms or int(time.time()*1000)
         symbol=symbol.upper().strip()
         candles,history=self._fetch(symbol,now_ms)
+        
+        # الحل الجذري: شبكة أمان لمنع انهيار البرنامج إذا كانت بيانات 15m فارغة تماماً
+        if not candles.get("15m"):
+            return ProductionSignal(
+                symbol=symbol, score=0.0, confidence=0.0, grade="F",
+                decision=SignalDecision.REJECTED.value, approved=False,
+                market_regime="UNKNOWN", reasons=["Insufficient 15m data for new listing"],
+                warnings=["Not enough 15m candles to perform even basic analysis"],
+                trade_plan={}, source_candle=0, data_quality=0.0,
+                category_scores={}, history_profile=history
+            )
+            
+        mapped={}
+        for key,tf in (("1W","1w"),("1D","1d"),("4H","4h"),("1H","1h"),("15M","15m")):
+            if candles.get(tf):
+                mapped[key]=_ohlcv_dict(candles[tf])
+        mtf=analyze_multi_timeframe(mapped)
+        
+        # ... (أكمل باقي الدالة كما هي بدون تغيير من هنا) ...
         mapped={}
         for key,tf in (("1W","1w"),("1D","1d"),("4H","4h"),("1H","1h"),("15M","15m")):
             if candles.get(tf):
