@@ -19,8 +19,11 @@ LOGGER = logging.getLogger("pro_crypto_bot")
 class ProductionRuntime:
     # Tier 2 is a discovery/approval bridge, not a replacement for risk
     # controls. It still requires a valid plan and bullish MTF alignment.
-    EARLY_MIN_SCORE = 72.0
+    # Tier 2 intentionally widens the final score gate, but never relaxes
+    # bullish MTF, data quality, or trade-plan validity. Position size is 50%.
+    EARLY_MIN_SCORE = 70.0
     EARLY_MIN_CONFIDENCE = 55.0
+    EARLY_MIN_ACCUMULATION_SCORE = 45.0
 
     def __init__(self, config, analyzer=None, health=None, delivery=None, scanner=None):
         self.config = config
@@ -42,6 +45,7 @@ class ProductionRuntime:
             fast_candidates=config.fast_candidates,
             final_candidates=config.final_candidates,
             fast_candle_limit=config.fast_candle_limit,
+            min_fast_score=config.min_fast_score,
             max_spread_pct=config.max_spread_pct,
             blacklist=config.market_blacklist,
         )
@@ -73,6 +77,7 @@ class ProductionRuntime:
             and result.score >= self.EARLY_MIN_SCORE
             and result.confidence >= self.EARLY_MIN_CONFIDENCE
             and result.data_quality >= 0.80
+            and float(getattr(candidate, "accumulation_score", 0.0) or 0.0) >= self.EARLY_MIN_ACCUMULATION_SCORE
             and (result.trade_plan or {}).get("valid", False)
             and not any(
                 warning.startswith("Mandatory gate:")
@@ -138,6 +143,8 @@ class ProductionRuntime:
                     )
                     result.signal["scanner_fast_score"] = candidate.fast_score
                     result.signal["scanner_volume_ratio"] = candidate.volume_ratio
+                    result.signal["scanner_volume_trend_ratio"] = candidate.volume_trend_ratio
+                    result.signal["scanner_accumulation_score"] = candidate.accumulation_score
                     result.signal["scanner_breakout_proximity_pct"] = (
                         candidate.breakout_proximity_pct
                     )

@@ -37,9 +37,9 @@ class TestDynamicScanner(unittest.TestCase):
         c=FakeClient()
         s=DynamicMarketScanner(c,min_quote_volume=1_000_000,liquidity_universe=200,fast_candidates=10)
         result=s.discover()
-        # DDD is below the preferred liquidity floor but remains discoverable
-        # after a bounded soft penalty; leveraged CCC is still excluded.
-        self.assertEqual([x.symbol for x in result], ["DDDUSDT", "AAAUSDT"])
+        # The configured $1M liquidity floor is a hard safety gate; leveraged
+        # pairs and non-USDT/stable-base pairs remain excluded.
+        self.assertEqual([x.symbol for x in result], ["AAAUSDT"])
         self.assertGreater(result[0].fast_score, 0)
 
 
@@ -92,6 +92,19 @@ class TestDynamicScanner(unittest.TestCase):
         ).discover()
         candidate=result[0]
         self.assertEqual(candidate.signal_tier, "EARLY_SPECULATIVE")
+        self.assertEqual(candidate.position_size_multiplier, 0.5)
+
+    def test_early_tier_is_based_on_setup_not_low_fast_score(self):
+        c=FakeClient()
+        c.tickers=[{
+            "symbol":"EARLY2USDT","quoteVolume":"5000000",
+            "priceChangePercent":"2","bidPrice":"99.99","askPrice":"100.01",
+        }]
+        result=DynamicMarketScanner(c,min_quote_volume=1_000_000,min_fast_score=5).discover()
+        candidate=result[0]
+        self.assertEqual(candidate.signal_tier, "EARLY_SPECULATIVE")
+        self.assertGreater(candidate.accumulation_score, 0)
+        self.assertGreaterEqual(candidate.volume_trend_ratio, 1.0)
         self.assertEqual(candidate.position_size_multiplier, 0.5)
 
 if __name__=="__main__": unittest.main()

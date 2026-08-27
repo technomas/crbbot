@@ -36,6 +36,8 @@ class MarketCandidate:
     range_expansion: float | None = None
     breakout_proximity_pct: float | None = None
     consolidation_ratio: float | None = None
+    volume_trend_ratio: float | None = None
+    accumulation_score: float | None = None
     signal_tier: str = "STANDARD"
     position_size_multiplier: float = 1.0
 
@@ -49,7 +51,7 @@ class DynamicMarketScanner:
         final_candidates: int = 5,
         fast_candle_limit: int = 48,
         max_spread_pct: float = 0.50,       # محفوظ للتوافق مع runtime.py
-        min_fast_score: float = 12.0,       # recall-oriented; deep risk gates remain unchanged
+        min_fast_score: float = 8.0,        # discovery floor only; deep risk gates remain unchanged
         blacklist: Iterable[str] | None = None,
     ):
         self.client = client
@@ -90,17 +92,12 @@ class DynamicMarketScanner:
         except (TypeError, ValueError):
             return None
 
-        # Keep a small-liquidity safety floor, but do not make the configured
-        # preference an absolute rejection. This lets exceptional accumulation
-        # setups survive with a score deduction while avoiding micro-markets.
-        liquidity_floor = max(100_000.0, self.min_quote_volume * 0.25)
-        if quote_volume < liquidity_floor:
+        # The configured volume floor is the only hard liquidity gate. The
+        # discovery layer is intentionally permissive about technical setup,
+        # but it must not spend deep-analysis capacity on micro-liquidity pairs.
+        if quote_volume < self.min_quote_volume:
             return None
-        liquidity_penalty = self._clamp(
-            (self.min_quote_volume - quote_volume) / self.min_quote_volume * 8.0,
-            0.0,
-            8.0,
-        )
+        liquidity_penalty = 0.0
 
         try:
             bid = float(ticker.get("bidPrice", 0) or 0)
@@ -136,7 +133,16 @@ class DynamicMarketScanner:
         
         avg_volume = sum(volumes[-21:-1]) / 20.0
         volume_ratio = volumes[-1] / avg_volume if avg_volume > 0 else 0.0
-        
+
+        # Detect gradual accumulation as well as a single-candle volume spike.
+        # Recent 4-candle average versus the preceding 12-candle average is a
+        # deliberately simple, low-cost leading indicator.
+        recent_volume_avg = sum(volumes[-5:-1]) / 4.0
+        prior_volume_avg = sum(volumes[-17:-5]) / 12.0
+        volume_trend_ratio = (
+            recent_volume_avg / prior_volume_avg if prior_volume_avg > 0 else 0.0
+        )
+
         avg_range = sum(ranges[-21:-1]) / 20.0
         range_expansion = ranges[-1] / avg_range if avg_range > 0 else 0.0
         baseline_range = sum(ranges[-21:-7]) / 14.0
@@ -144,50 +150,56 @@ class DynamicMarketScanner:
         consolidation_ratio = (
             consolidation_range / baseline_range if baseline_range > 0 else 1.0
         )
-        
+
         recent_high = max(closes[-21:])
         proximity = ((recent_high - price) / price) * 100.0 if price else 999.0
 
-        # Rebalanced 100-point fast opportunity score. The largest weights are
-        # leading indicators; momentum and 24h change are confirmation only.
+        # Rebalanced 100-point discovery score. This is NOT a BUY score; it
+        # only decides which markets deserve expensive deep analysis. Leading
+        # volume/accumulation and breakout proximity dominate confirmation.
         score = 0.0
-        
-        # 1. Volume Ratio - Max 30 points
-        score += self._clamp((volume_ratio - 1.0) / 1.5, 0.0, 1.0) * 30.0
-        
-        # 2. Breakout Proximity - Max 25 points
+        score += self._clamp((volume_ratio - 1.0) / 1.5, 0.0, 1.0) * 25.0
+        score += self._clamp((volume_trend_ratio - 1.0) / 0.6, 0.0, 1.0) * 15.0
         if proximity <= 2.0:
-            score += 25.0
+            score += 20.0
         elif proximity <= 5.0:
-            score += 15.0
+            score += 14.0
+        elif proximity <= 8.0:
+            score += 7.0
+        score += self._clamp((1.15 - consolidation_ratio) / 0.45, 0.0, 1.0) * 15.0
+        score += self._clamp((range_expansion - 1.0) / 1.5, 0.0, 1.0) * 10.0
+        score += self._clamp(momentum_3h / 4.0, -1.0, 1.0) * 7.0
+        score += self._clamp(change_24h / 15.0, -1.0, 1.0) * 8.0
 
-        # 3. Tight consolidation before expansion - Max 20 points
-        score += self._clamp((1.15 - consolidation_ratio) / 0.45, 0.0, 1.0) * 20.0
-
-        # 4. 3h Momentum - Max 10 points
-        score += self._clamp(momentum_3h / 4.0, -1.0, 1.0) * 10.0
-        
-        # 5. 24h Change - Max 7 points; avoid selecting only yesterday's pumps
-        score += self._clamp(change_24h / 15.0, -1.0, 1.0) * 7.0
-        
-        # 6. Current range expansion - Max 8 points
-        score += self._clamp((range_expansion - 1.0) / 1.5, 0.0, 1.0) * 8.0
-
-        # Apply bounded market-friction penalties.
         score -= spread_penalty + liquidity_penalty
 
-        # MODIFIED: Conditional penalty for parabolic moves ONLY if volume doesn't support it
-        # This allows "Active Breakouts" with strong volume to pass without penalty
-        if change_24h > 25.0 and volume_ratio < 2.0:
-            score -= min(15.0, (change_24h - 25.0) * 0.5)
+        # Do not punish a genuine high-volume breakout merely because it has
+        # already moved. Only weak-volume parabolic moves receive a bounded
+        # late-chase penalty.
+        if change_24h > 25.0 and volume_ratio < 2.0 and volume_trend_ratio < 1.5:
+            score -= min(10.0, (change_24h - 25.0) * 0.35)
 
+        # Tier-2 is intentionally based on leading setup evidence, not on a
+        # low fast score. Previously a strong setup often became STANDARD as
+        # soon as its discovery score crossed the tiny threshold.
         early_setup = (
-            volume_ratio >= 1.5
-            and proximity <= 3.5
-            and consolidation_ratio <= 1.05
+            (volume_ratio >= 1.35 and proximity <= 5.0)
+            or (volume_trend_ratio >= 1.15 and proximity <= 6.0 and consolidation_ratio <= 1.10)
+            or (range_expansion >= 1.40 and proximity <= 6.0 and volume_trend_ratio >= 1.05)
         )
-        tier = "EARLY_SPECULATIVE" if early_setup and score < self.min_fast_score else "STANDARD"
+        tier = "EARLY_SPECULATIVE" if early_setup else "STANDARD"
         size_multiplier = 0.5 if tier == "EARLY_SPECULATIVE" else 1.0
+
+        # 0-100 diagnostic score for the strength of the leading setup. It is
+        # kept separate from the fast score so audit logs can explain why a
+        # candidate received Tier 2 treatment.
+        accumulation_score = self._clamp(
+            (volume_ratio - 1.0) * 30.0
+            + (volume_trend_ratio - 1.0) * 30.0
+            + (1.0 if proximity <= 5.0 else 0.0) * 20.0
+            + self._clamp((1.10 - consolidation_ratio) / 0.35, 0.0, 1.0) * 20.0,
+            0.0, 100.0,
+        )
 
         return MarketCandidate(
             symbol=symbol,
@@ -199,6 +211,8 @@ class DynamicMarketScanner:
             range_expansion=round(range_expansion, 4),
             breakout_proximity_pct=round(proximity, 4),
             consolidation_ratio=round(consolidation_ratio, 4),
+            volume_trend_ratio=round(volume_trend_ratio, 4),
+            accumulation_score=round(accumulation_score, 3),
             signal_tier=tier,
             position_size_multiplier=size_multiplier,
         )

@@ -23,9 +23,10 @@ class RuntimeConfig:
     scan_mode: str = "dynamic"
     min_quote_volume: float = 1_000_000.0
     liquidity_universe: int = 200
-    fast_candidates: int = 30
+    fast_candidates: int = 45
     final_candidates: int = 5
     fast_candle_limit: int = 48
+    min_fast_score: float = 8.0
     max_spread_pct: float = 0.50
     market_blacklist: tuple[str, ...] = ("BTCUSDT", "ETHUSDT")
 
@@ -51,9 +52,10 @@ class RuntimeConfig:
             scan_mode,
             float(os.getenv("MIN_QUOTE_VOLUME", "1000000")),
             _int_env("LIQUIDITY_UNIVERSE", 200, 20, 500),
-            _int_env("FAST_CANDIDATES", 30, 5, 100),
+            _int_env("FAST_CANDIDATES", 45, 10, 100),
             _int_env("FINAL_CANDIDATES", 5, 1, 20),
             _int_env("FAST_CANDLE_LIMIT", 48, 24, 100),
+            float(os.getenv("MIN_FAST_SCORE", "8.0")),
             float(os.getenv("MAX_SPREAD_PCT", "0.50")),
             blacklist,
         )
