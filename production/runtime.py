@@ -41,6 +41,7 @@ class ProductionRuntime:
         self.scanner = scanner or DynamicMarketScanner(
             self.client,
             min_quote_volume=config.min_quote_volume,
+            min_discovery_quote_volume=config.min_discovery_quote_volume,
             liquidity_universe=config.liquidity_universe,
             fast_candidates=config.fast_candidates,
             final_candidates=config.final_candidates,

@@ -22,6 +22,7 @@ class RuntimeConfig:
     min_history: int = 300
     scan_mode: str = "dynamic"
     min_quote_volume: float = 1_000_000.0
+    min_discovery_quote_volume: float = 250_000.0
     liquidity_universe: int = 200
     fast_candidates: int = 45
     final_candidates: int = 5
@@ -51,6 +52,7 @@ class RuntimeConfig:
             _int_env("MIN_HISTORY", 300, 100, 2000),
             scan_mode,
             float(os.getenv("MIN_QUOTE_VOLUME", "1000000")),
+            float(os.getenv("MIN_DISCOVERY_QUOTE_VOLUME", "250000")),
             _int_env("LIQUIDITY_UNIVERSE", 200, 20, 500),
             _int_env("FAST_CANDIDATES", 45, 10, 100),
             _int_env("FINAL_CANDIDATES", 5, 1, 20),

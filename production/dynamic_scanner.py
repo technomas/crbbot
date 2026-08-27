@@ -2,7 +2,7 @@
 The scanner deliberately separates cheap market discovery from expensive
 multi-timeframe signal analysis:
 - Fetch all 24h spot tickers in one request.
-- Keep liquid USDT pairs above the configured quote-volume floor.
+- Keep liquid USDT pairs above the configured discovery floor.
 - Rank the first N liquid markets using a fast 15m momentum/volume/range test.
 - Return top 45 candidates for the existing ProductionAnalyzer.
 
@@ -52,6 +52,7 @@ class DynamicMarketScanner:
         fast_candle_limit: int = 48,
         max_spread_pct: float = 0.50,       # محفوظ للتوافق مع runtime.py
         min_fast_score: float = 8.0,        # discovery floor only; deep risk gates remain unchanged
+        min_discovery_quote_volume: float | None = None,
         blacklist: Iterable[str] | None = None,
     ):
         self.client = client
@@ -62,6 +63,18 @@ class DynamicMarketScanner:
         self.fast_candle_limit = max(24, int(fast_candle_limit))
         self.max_spread_pct = float(max_spread_pct)
         self.min_fast_score = float(min_fast_score)
+        # A lower floor improves recall for young markets whose 24h volume is
+        # still forming.  It is only a discovery floor; standard liquidity is
+        # still represented by min_quote_volume and final execution gates are
+        # unchanged.
+        self.min_discovery_quote_volume = max(
+            100_000.0,
+            float(
+                min_discovery_quote_volume
+                if min_discovery_quote_volume is not None
+                else self.min_quote_volume * 0.25
+            ),
+        )
         self.blacklist = {
             str(symbol).strip().upper()
             for symbol in (blacklist or ())
@@ -92,12 +105,11 @@ class DynamicMarketScanner:
         except (TypeError, ValueError):
             return None
 
-        # The configured volume floor is the only hard liquidity gate. The
-        # discovery layer is intentionally permissive about technical setup,
-        # but it must not spend deep-analysis capacity on micro-liquidity pairs.
-        if quote_volume < self.min_quote_volume:
+        # This is the cheap discovery floor. Coins below the standard
+        # liquidity floor can still be discovered, but only the leading-setup
+        # gate in discover() can promote them to deep analysis.
+        if quote_volume < self.min_discovery_quote_volume:
             return None
-        liquidity_penalty = 0.0
 
         try:
             bid = float(ticker.get("bidPrice", 0) or 0)
@@ -118,7 +130,7 @@ class DynamicMarketScanner:
         candles = self.client.klines(
             symbol, "15m", limit=self.fast_candle_limit, closed=True
         )
-        if len(candles) < 25:
+        if len(candles) < 24:
             return None
 
         closes = [c.close for c in candles]
@@ -130,7 +142,7 @@ class DynamicMarketScanner:
 
         prior_close = closes[-13]
         momentum_3h = (price / prior_close - 1.0) * 100.0 if prior_close > 0 else 0.0
-        
+
         avg_volume = sum(volumes[-21:-1]) / 20.0
         volume_ratio = volumes[-1] / avg_volume if avg_volume > 0 else 0.0
 
@@ -171,24 +183,13 @@ class DynamicMarketScanner:
         score += self._clamp(momentum_3h / 4.0, -1.0, 1.0) * 7.0
         score += self._clamp(change_24h / 15.0, -1.0, 1.0) * 8.0
 
-        score -= spread_penalty + liquidity_penalty
+        score -= spread_penalty
 
         # Do not punish a genuine high-volume breakout merely because it has
         # already moved. Only weak-volume parabolic moves receive a bounded
         # late-chase penalty.
         if change_24h > 25.0 and volume_ratio < 2.0 and volume_trend_ratio < 1.5:
             score -= min(10.0, (change_24h - 25.0) * 0.35)
-
-        # Tier-2 is intentionally based on leading setup evidence, not on a
-        # low fast score. Previously a strong setup often became STANDARD as
-        # soon as its discovery score crossed the tiny threshold.
-        early_setup = (
-            (volume_ratio >= 1.35 and proximity <= 5.0)
-            or (volume_trend_ratio >= 1.15 and proximity <= 6.0 and consolidation_ratio <= 1.10)
-            or (range_expansion >= 1.40 and proximity <= 6.0 and volume_trend_ratio >= 1.05)
-        )
-        tier = "EARLY_SPECULATIVE" if early_setup else "STANDARD"
-        size_multiplier = 0.5 if tier == "EARLY_SPECULATIVE" else 1.0
 
         # 0-100 diagnostic score for the strength of the leading setup. It is
         # kept separate from the fast score so audit logs can explain why a
@@ -200,6 +201,30 @@ class DynamicMarketScanner:
             + self._clamp((1.10 - consolidation_ratio) / 0.35, 0.0, 1.0) * 20.0,
             0.0, 100.0,
         )
+
+        # Tier-2 is based on leading setup evidence, not on a low fast score.
+        # The first branch catches a genuine one-candle volume impulse at
+        # resistance; the other branches catch gradual accumulation and range
+        # expansion before the full breakout is visible.
+        early_setup = (
+            (
+                volume_ratio >= 1.80
+                and proximity <= 4.0
+                and consolidation_ratio <= 1.08
+            )
+            or (
+                volume_trend_ratio >= 1.25
+                and proximity <= 8.0
+                and consolidation_ratio <= 1.12
+            )
+            or (
+                range_expansion >= 1.40
+                and proximity <= 6.0
+                and volume_trend_ratio >= 1.05
+            )
+        )
+        tier = "EARLY_SPECULATIVE" if early_setup else "STANDARD"
+        size_multiplier = 0.5 if tier == "EARLY_SPECULATIVE" else 1.0
 
         return MarketCandidate(
             symbol=symbol,
@@ -230,14 +255,12 @@ class DynamicMarketScanner:
                 volume = float(ticker.get("quoteVolume", 0) or 0)
             except (TypeError, ValueError):
                 continue
-            # The configured value is a preference, not a hard opportunity
-            # reject. _fast_features applies the safety floor and penalty.
-            if volume >= max(100_000.0, self.min_quote_volume * 0.25):
+            if volume >= self.min_discovery_quote_volume:
                 liquid.append((symbol, volume, ticker))
 
         liquid.sort(key=lambda row: row[1], reverse=True)
         universe = liquid[: self.liquidity_universe]
-        
+
         LOGGER.info(
             "Dynamic scanner liquidity universe=%d eligible=%d min_quote_volume=%.0f",
             len(universe), len(liquid), self.min_quote_volume,
@@ -249,25 +272,27 @@ class DynamicMarketScanner:
                 candidate = self._fast_features(symbol, ticker)
                 if candidate is None:
                     continue
-                
-                # Early Breakout Bypass: strong accumulation near resistance gets
-                # into deep analysis even when the blended score is modest.
-                is_early_breakout = (
-                    candidate.volume_ratio is not None and candidate.volume_ratio >= 1.8 and
-                    candidate.breakout_proximity_pct is not None and candidate.breakout_proximity_pct <= 3.5 and
-                    candidate.consolidation_ratio is not None and candidate.consolidation_ratio <= 1.05
+
+                # Standard-liquidity markets use the normal discovery score.
+                # Below that floor, only an explicitly classified leading
+                # setup is admitted. This prevents micro-liquidity noise from
+                # flooding deep analysis while preserving early breakouts.
+                standard_liquidity = (
+                    candidate.quote_volume_24h >= self.min_quote_volume
                 )
-                
-                if candidate.fast_score >= self.min_fast_score or is_early_breakout:
+                early_setup = candidate.signal_tier == "EARLY_SPECULATIVE"
+                if (
+                    standard_liquidity and candidate.fast_score >= self.min_fast_score
+                ) or early_setup:
                     ranked.append(candidate)
-                    
+
             except Exception as exc:
                 LOGGER.warning("Fast scan skipped %s: %s", symbol, exc)
 
         # Sort by score first, then by volume as a tie-breaker
         ranked.sort(key=lambda x: (x.fast_score, x.quote_volume_24h), reverse=True)
         result = ranked[: self.fast_candidates]
-        
+
         LOGGER.info(
             "Dynamic scanner fast_screen=%d selected=%d top=%s",
             len(universe), len(result),

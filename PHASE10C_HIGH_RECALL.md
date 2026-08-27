@@ -4,7 +4,9 @@
 Increase recall for early breakout/accumulation setups without weakening the final MTF, scoring, or risk gates.
 
 ## Discovery changes
-- `$1M` 24h quote-volume remains the hard liquidity floor.
+- `$1M` 24h quote-volume remains the standard-liquidity floor.
+- `$250K` 24h quote-volume is the lower discovery floor; below-standard
+  markets must show a strong leading setup to reach deep analysis.
 - Dynamic universe remains the top 200 liquid USDT spot markets.
 - Fast candidates increased from 30 to 45.
 - Fast discovery floor reduced to 8; this is only a resource-allocation filter, not a BUY threshold.
@@ -13,6 +15,8 @@ Increase recall for early breakout/accumulation setups without weakening the fin
 - Breakout proximity now rewards prices within 8% of the recent 15m high, with stronger rewards closer to resistance.
 - Wide spread is still treated as execution friction/penalty rather than an automatic rejection.
 - >25% 24h moves are penalized only when both current and trending volume are weak.
+- A 24-candle fast window is sufficient for discovery; the scanner no longer
+  rejects the minimum configured window by an off-by-one check.
 
 ## Two-tier approval
 ### Tier 1 — STANDARD

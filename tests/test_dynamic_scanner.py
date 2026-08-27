@@ -37,9 +37,17 @@ class TestDynamicScanner(unittest.TestCase):
         c=FakeClient()
         s=DynamicMarketScanner(c,min_quote_volume=1_000_000,liquidity_universe=200,fast_candidates=10)
         result=s.discover()
-        # The configured $1M liquidity floor is a hard safety gate; leveraged
-        # pairs and non-USDT/stable-base pairs remain excluded.
-        self.assertEqual([x.symbol for x in result], ["AAAUSDT"])
+        # Below-standard liquidity can be admitted only when the fast scan
+        # sees a strong leading setup. Leveraged, non-USDT, and stable-base
+        # pairs remain excluded.
+        self.assertEqual(
+            {x.symbol for x in result},
+            {"AAAUSDT", "DDDUSDT"},
+        )
+        self.assertEqual(
+            next(x for x in result if x.symbol == "DDDUSDT").signal_tier,
+            "EARLY_SPECULATIVE",
+        )
         self.assertGreater(result[0].fast_score, 0)
 
 
@@ -106,5 +114,72 @@ class TestDynamicScanner(unittest.TestCase):
         self.assertGreater(candidate.accumulation_score, 0)
         self.assertGreaterEqual(candidate.volume_trend_ratio, 1.0)
         self.assertEqual(candidate.position_size_multiplier, 0.5)
+
+    def test_weak_below_floor_candidate_is_not_admitted(self):
+        c=FakeClient()
+        c.tickers=[{
+            "symbol":"WEAKUSDT","quoteVolume":"500000",
+            "priceChangePercent":"0",
+        }]
+        original = c.klines
+
+        def steady_volume(symbol, timeframe, limit=500, closed=True, **kwargs):
+            rows = original(symbol, timeframe, limit=limit, closed=closed, **kwargs)
+            return [
+                C(row.close, row.high, row.low, 1000.0)
+                for row in rows
+            ]
+
+        c.klines = steady_volume
+        result=DynamicMarketScanner(
+            c,
+            min_quote_volume=1_000_000,
+            min_fast_score=0,
+        ).discover()
+        self.assertEqual(result, [])
+
+    def test_minimum_fast_window_of_24_is_accepted(self):
+        c=FakeClient()
+        c.tickers=[{
+            "symbol":"WINDOWUSDT","quoteVolume":"5000000",
+            "priceChangePercent":"1",
+        }]
+        original = c.klines
+
+        def twenty_four_candles(symbol, timeframe, limit=500, closed=True, **kwargs):
+            return original(symbol, timeframe, limit=24, closed=closed, **kwargs)
+
+        c.klines = twenty_four_candles
+        result=DynamicMarketScanner(
+            c,
+            fast_candle_limit=24,
+            min_fast_score=0,
+        ).discover()
+        self.assertEqual([x.symbol for x in result], ["WINDOWUSDT"])
+
+    def test_gradual_volume_accumulation_reaches_early_tier(self):
+        c=FakeClient()
+        c.tickers=[{
+            "symbol":"ACCUMUSDT","quoteVolume":"500000",
+            "priceChangePercent":"0",
+        }]
+        original = c.klines
+
+        def gradual_accumulation(symbol, timeframe, limit=500, closed=True, **kwargs):
+            rows = original(symbol, timeframe, limit=limit, closed=closed, **kwargs)
+            for index, row in enumerate(rows):
+                volume = 1600.0 if index >= len(rows) - 5 else 1000.0
+                rows[index] = C(row.close, row.high, row.low, volume)
+            return rows
+
+        c.klines = gradual_accumulation
+        result=DynamicMarketScanner(
+            c,
+            min_quote_volume=1_000_000,
+            min_fast_score=100,
+        ).discover()
+        self.assertEqual([x.symbol for x in result], ["ACCUMUSDT"])
+        self.assertEqual(result[0].signal_tier, "EARLY_SPECULATIVE")
+        self.assertGreaterEqual(result[0].volume_trend_ratio, 1.25)
 
 if __name__=="__main__": unittest.main()

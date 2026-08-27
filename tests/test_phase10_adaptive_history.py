@@ -67,13 +67,15 @@ class TestAdaptiveHistory(unittest.TestCase):
         self.assertEqual(history["profile"]["4h"], "FULL")
         self.assertNotIn("1h", history["missing"])
 
-    def test_truly_short_intraday_history_is_still_rejected(self):
+    def test_truly_short_intraday_history_is_marked_unavailable(self):
         client = FakeAdaptiveClient()
-        client.data["1h"] = candles(40)
+        client.data["1h"] = candles(19)
         analyzer = ProductionAnalyzer(client=client, context=FakeContext())
 
-        with self.assertRaises(ValueError):
-            analyzer._fetch("NEWUSDT", 2_000_000_000_000)
+        candles_out, history = analyzer._fetch("NEWUSDT", 2_000_000_000_000)
+        self.assertEqual(candles_out["1h"], [])
+        self.assertEqual(history["profile"]["1h"], "UNAVAILABLE")
+        self.assertIn("1h", history["missing"])
 
 
 if __name__ == "__main__":
