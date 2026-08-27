@@ -168,7 +168,10 @@ class ProductionAnalyzer:
     LIMITS={"15m":300,"1h":300,"4h":300,"1d":300,"1w":150}
     # Mandatory profile for all listings. Daily/weekly history is optional
     # for adaptive/new-listing analysis.
-    MANDATORY_MINIMUMS={"15m":100,"1h":100,"4h":50}
+    # Minimum closed-candle requirements for adaptive/new-listing analysis.
+    # These are deliberately based on indicator viability, not full-history
+    # completeness. 1D/1W remain optional; 1H no longer requires 100 candles.
+    MANDATORY_MINIMUMS={"15m":80,"1h":60,"4h":50}
     OPTIONAL_MINIMUMS={"1d":30,"1w":30}
 
     def __init__(self, client=None, scoring=None, risk=None, context=None):
