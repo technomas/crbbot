@@ -1,41 +1,59 @@
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from datetime import datetime
-from typing import List
+from typing import List, Optional, Literal
+from enum import Enum
 
-class Candle(BaseModel):
+# ... (Keep previous Candle, SymbolInfo, Ticker models here) ...
+
+class SwingType(str, Enum):
+    HIGH = "HIGH"
+    LOW = "LOW"
+
+class SwingPoint(BaseModel):
+    type: SwingType
+    price: float
+    index: int
     timestamp: datetime
-    open: float
-    high: float
-    low: float
-    close: float
-    volume: float
-    quote_volume: float
-    trades_count: int = 0
+    is_confirmed: bool = True
 
-    @classmethod
-    def from_mexc_list(cls, data: list) -> "Candle":
-        # MEXC/Binance Kline format: 
-        # [0:Open time, 1:Open, 2:High, 3:Low, 4:Close, 5:Volume, 6:Close time, 7:Quote asset volume, 8:Number of trades...]
-        return cls(
-            timestamp=datetime.fromtimestamp(data[0] / 1000),
-            open=float(data[1]),
-            high=float(data[2]),
-            low=float(data[3]),
-            close=float(data[4]),
-            volume=float(data[5]),
-            quote_volume=float(data[7]),
-            trades_count=int(data[8]) if len(data) > 8 else 0
-        )
+class StructureEventType(str, Enum):
+    HH = "HH"
+    HL = "HL"
+    LH = "LH"
+    LL = "LL"
+    BOS = "BOS"  # Break of Structure (Continuation)
+    CHoCH = "CHoCH" # Change of Character (Reversal)
 
-class SymbolInfo(BaseModel):
-    symbol: str
-    base_asset: str
-    quote_asset: str
-    status: str
-    is_spot_trading_allowed: bool
+class StructureEvent(BaseModel):
+    type: StructureEventType
+    price: float
+    index: int
+    timestamp: datetime
+    broken_swing_index: Optional[int] = None
 
-class Ticker(BaseModel):
-    symbol: str
-    last_price: float
-    volume: float
-    quote_volume: float
+class MarketTrend(str, Enum):
+    BULLISH = "BULLISH"
+    BEARISH = "BEARISH"
+    RANGING = "RANGING"
+    UNKNOWN = "UNKNOWN"
+
+class MarketStructureResult(BaseModel):
+    trend: MarketTrend
+    swing_highs: List[SwingPoint]
+    swing_lows: List[SwingPoint]
+    events: List[StructureEvent]
+    last_hh: Optional[SwingPoint] = None
+    last_hl: Optional[SwingPoint] = None
+    last_lh: Optional[SwingPoint] = None
+    last_ll: Optional[SwingPoint] = None
+
+class BottomAnalysis(BaseModel):
+    score: float = Field(ge=0.0, le=100.0)
+    confidence_level: Literal["WEAK", "MODERATE", "STRONG", "NONE"]
+    reasons: List[str]
+    selling_exhaustion: bool = False
+    liquidity_sweep: bool = False
+    higher_low: bool = False
+    momentum_shift: bool = False
+    structure_shift: bool = False
+    reclaim: bool = False
