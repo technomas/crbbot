@@ -2,22 +2,42 @@ name: Production Scan
 
 on:
   workflow_dispatch:
-  # يمكن تفعيله عبر cron-job.org باستخدام GitHub API dispatch
+  # External cron trigger via GitHub API:
+  # curl -X POST -H "Authorization: token $GITHUB_TOKEN" \
+  #   -H "Accept: application/vnd.github.v3+json" \
+  #   https://api.github.com/repos/OWNER/REPO/actions/workflows/production-scan.yml/dispatches \
+  #   -d '{"ref":"main"}'
 
 jobs:
   scan:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+
     steps:
     - uses: actions/checkout@v4
+    
     - name: Set up Python 3.11
       uses: actions/setup-python@v5
       with:
         python-version: "3.11"
+    
+    - name: Cache pip dependencies
+      uses: actions/cache@v4
+      with:
+        path: ~/.cache/pip
+        key: ${{ runner.os }}-pip-${{ hashFiles('**/requirements.txt') }}
+        restore-keys: |
+          ${{ runner.os }}-pip-
+    
     - name: Install dependencies
       run: |
         python -m pip install --upgrade pip
         pip install -r requirements.txt
-    - name: Run Scanner
+    
+    - name: Create state directory
+      run: mkdir -p state
+    
+    - name: Run Signal Scanner
       env:
         TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
         TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -25,3 +45,13 @@ jobs:
         MIN_24H_QUOTE_VOLUME: ${{ vars.MIN_24H_QUOTE_VOLUME || '1000000' }}
       run: |
         python run_once.py
+    
+    - name: Upload scan logs (on failure)
+      if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: scan-logs
+        path: |
+          *.log
+          state/
+        retention-days: 7
