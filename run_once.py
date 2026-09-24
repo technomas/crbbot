@@ -1,4 +1,5 @@
 import asyncio
+from src.main import main
 from src.exchange.mexc_client import MEXCClient
 from src.scanner.universe import UniverseScanner
 from src.logger import logger
