@@ -1,5 +1,5 @@
 from typing import List, Optional
-from src.models import Candle, MarketStructureResult, SwingPoint
+from src.models import Candle, MarketStructureResult
 from src.logger import logger
 
 class BreakoutResult:
@@ -16,10 +16,25 @@ class BreakoutEngine:
             return result
 
         last_closed = candles[-2]
-        prev_closed = candles[-3]
         
-        # Find the most recent major swing high (resistance)
         recent_highs = sorted(structure.swing_highs, key=lambda x: x.index, reverse=True)
-        if not recent_highs: return result
+        if not recent_highs: 
+            return result
+            
+        resistance = recent_highs[0].price
+        body_size = abs(last_closed.close - last_closed.open)
+        total_range = last_closed.high - last_closed.low
         
-        resistance ประจำปี насчитыeneverrowsers Futter短暂ストー Segundo sastraprecision Лучше "п" "п" "п" "п"
+        if total_range == 0:
+            return result
+            
+        body_ratio = body_size / total_range
+        
+        if last_closed.close > resistance and last_closed.open < resistance:
+            if body_ratio > 0.5:
+                result.is_genuine_breakout = True
+                result.broken_resistance = resistance
+            else:
+                result.is_fake_breakout = True
+                
+        return result
