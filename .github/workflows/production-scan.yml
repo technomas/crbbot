@@ -1,57 +1,50 @@
-name: Production Scan
+name: Production SPOT Signal Scan
 
 on:
   workflow_dispatch:
-  # External cron trigger via GitHub API:
-  # curl -X POST -H "Authorization: token $GITHUB_TOKEN" \
-  #   -H "Accept: application/vnd.github.v3+json" \
-  #   https://api.github.com/repos/OWNER/REPO/actions/workflows/production-scan.yml/dispatches \
-  #   -d '{"ref":"main"}'
+    inputs:
+      top_symbols:
+        description: "Number of top volume MEXC symbols to scan"
+        required: false
+        default: "50"
+      dry_run:
+        description: "Run in dry-run mode (do not post to Telegram if true)"
+        required: false
+        default: "false"
+
+  # Scheduled scan every hour (cron: "0 * * * *")
+  # Runs at minute 0 of every hour, 24/7
+  schedule:
+    - cron: "0 * * * *"
+
+  # Also allows external trigger via GitHub API from cron-job.org
+  repository_dispatch:
+    types: [hourly-mexc-scan]
 
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
-
     steps:
-    - uses: actions/checkout@v4
-    
-    - name: Set up Python 3.11
-      uses: actions/setup-python@v5
-      with:
-        python-version: "3.11"
-    
-    - name: Cache pip dependencies
-      uses: actions/cache@v4
-      with:
-        path: ~/.cache/pip
-        key: ${{ runner.os }}-pip-${{ hashFiles('**/requirements.txt') }}
-        restore-keys: |
-          ${{ runner.os }}-pip-
-    
-    - name: Install dependencies
-      run: |
-        python -m pip install --upgrade pip
-        pip install -r requirements.txt
-    
-    - name: Create state directory
-      run: mkdir -p state
-    
-    - name: Run Signal Scanner
-      env:
-        TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-        TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        TOP_SYMBOLS_COUNT: ${{ vars.TOP_SYMBOLS_COUNT || '100' }}
-        MIN_24H_QUOTE_VOLUME: ${{ vars.MIN_24H_QUOTE_VOLUME || '1000000' }}
-      run: |
-        python run_once.py
-    
-    - name: Upload scan logs (on failure)
-      if: failure()
-      uses: actions/upload-artifact@v4
-      with:
-        name: scan-logs
-        path: |
-          *.log
-          state/
-        retention-days: 7
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.10
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+          cache: "pip"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install "plotly<6.0.0"
+          pip install -r requirements.txt
+
+      - name: Run Production Scan
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          SCANNER_TOP_SYMBOLS: ${{ github.event.inputs.top_symbols || '50' }}
+          DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+        run: |
+          python -m src.run_once
