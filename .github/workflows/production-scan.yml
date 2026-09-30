@@ -14,8 +14,8 @@ on:
 
   # Scheduled scan every hour (cron: "0 * * * *")
   # Runs at minute 0 of every hour, 24/7
-  schedule:
-    - cron: "0 * * * *"
+#  schedule:
+#    - cron: "0 * * * *"
 
   # Also allows external trigger via GitHub API from cron-job.org
   repository_dispatch:
