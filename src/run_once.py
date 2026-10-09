@@ -6,7 +6,6 @@ Scans MEXC Spot, logs qualification counts at each stage, and broadcasts signals
 import json
 import os
 import time
-from typing import Dict, Any
 
 from src.data.universe import UniverseManager, UniverseFilterConfig
 from src.data.mexc_client import MexcSpotClient
@@ -17,10 +16,10 @@ from src.strategy.trade_mechanics import TradeMechanicsEngine
 from src.telegram.broadcaster import format_crypto_hand_signal, send_telegram_alert
 
 STATE_FILE = "data/sent_signals.json"
-DEDUPLICATION_WINDOW_SECONDS = 4 * 3600  # 4 ساعات منع تكرار
+DEDUPLICATION_WINDOW_SECONDS = 4 * 3600
 
 
-def load_sent_signals() -> Dict[str, float]:
+def load_sent_signals():
     if not os.path.exists(STATE_FILE):
         return {}
     try:
@@ -32,7 +31,7 @@ def load_sent_signals() -> Dict[str, float]:
         return {}
 
 
-def save_sent_signals(state: Dict[str, float]) -> None:
+def save_sent_signals(state):
     os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
     with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump(state, f, indent=2)
@@ -42,7 +41,7 @@ def main():
     print("\n=======================================================")
     print("🚀 [SCANNER] Starting MEXC Spot Quantitative Scan...")
     print("=======================================================")
-    
+
     bot_token = os.getenv("TELEGRAM_BOT_TOKEN", "")
     chat_id = os.getenv("TELEGRAM_CHAT_ID", "")
     min_volume = float(os.getenv("MIN_24H_VOLUME", "200000.0"))
@@ -50,7 +49,7 @@ def main():
     universe_mgr = UniverseManager(UniverseFilterConfig(min_24h_volume_usd=min_volume, max_spread_pct=0.60))
     client = MexcSpotClient()
     pivot_engine = PivotEngine(max_allowed_distance_pct=14.0)
-    bottom_detector = BottomDetector(min_drop_pct=10.0, compression_threshold=0.85)
+    bottom_detector = BottomDetector(min_drop_pct=8.0, max_drift_from_base_pct=9.0)
     confluence_engine = ConfluenceEngine()
     trade_engine = TradeMechanicsEngine()
 
@@ -64,7 +63,6 @@ def main():
 
     print(f"📊 [STAGE 1] Total tickers retrieved from MEXC: {len(tickers)}")
 
-    # 1. تصفية أزواج USDT
     qualified_pairs = []
     for symbol, ticker in tickers.items():
         pair = universe_mgr.evaluate_ticker(ticker)
@@ -73,15 +71,13 @@ def main():
 
     print(f"💎 [STAGE 2] Volume & Spread Qualified Pairs: {len(qualified_pairs)}")
 
-    # فرز الأزواج بحسب النشاط لاختبار أفضل 45 زوجاً أولاً
-    qualified_pairs.sort(key=lambda x: x[0].volume_24h_usd, reverse=True)
-    target_pairs = qualified_pairs[:45]
+    # فحص أفضل 100 زوج مؤهل لتغطية عملات الـ 500k-850k
+    target_pairs = qualified_pairs[:100]
+    print(f"🔍 [STAGE 3] Scanning {len(target_pairs)} candidate pairs across all engines...")
 
     qualifying_count = 0
     stage3_pivot_ok = 0
     stage4_bottom_ok = 0
-
-    print(f"🔍 [STAGE 3] Scanning Top {len(target_pairs)} candidate pairs in depth...")
 
     for pair, ticker in target_pairs:
         symbol = pair.symbol
@@ -90,33 +86,29 @@ def main():
             continue
 
         try:
-            # زيادة التاريخ إلى 100 شمعة (تغطية 25 ساعة كاملة)
             df_15m = client.fetch_closed_ohlcv(symbol, timeframe="15m", limit=100)
             if len(df_15m) < 35:
                 continue
 
             current_price = pair.current_price
 
-            # فحص المنطقة المحورية
             pivot_res = pivot_engine.evaluate_price_location(df_15m, current_price)
             if not pivot_res.is_buy_eligible:
                 continue
             stage3_pivot_ok += 1
 
-            # فحص قاع التجميع
             bottom_res = bottom_detector.analyze_bottom(df_15m, current_price)
             if not bottom_res.is_bottom_valid:
                 continue
             stage4_bottom_ok += 1
+            print(f"   🔎 [CANDIDATE IN BASE] {symbol} (Drop: {bottom_res.drop_from_high_pct}% | Above Pivot: +{pivot_res.distance_pct}%)")
 
-            # فحص دفتر الأوامر والمحركات الثلاثة (قاعدة 2 من 3)
             wall_res = client.fetch_order_book_walls(symbol, depth=30)
             confluence_res = confluence_engine.evaluate(symbol, df_15m, wall_res, pivot_res)
 
             if confluence_res.status != ConfluenceStatus.APPROVED:
                 continue
 
-            # بناء خطة التداول
             change_24h = float(ticker.get("percentage") or 0.0)
             trade_plan = trade_engine.build_trade_plan(
                 symbol=symbol,
@@ -146,7 +138,7 @@ def main():
                 if sent:
                     print("   • Telegram Dispatch: ✅ SUCCESS")
             else:
-                print("   • Telegram Dispatch: ℹ️ Skipped (No Bot Token set)")
+                print("   • Telegram Dispatch: ℹ️ (No Bot Token set in environment)")
 
             sent_signals[symbol] = time.time()
             qualifying_count += 1
@@ -154,17 +146,17 @@ def main():
             if qualifying_count >= 3:
                 break
 
-        except Exception as err:
+        except Exception:
             continue
 
     print("\n----------------- SCAN SUMMARY -----------------")
     print(f"🧭 Passed CPR Pivot Stage: {stage3_pivot_ok}")
     print(f"📉 Passed Accumulation Bottom Stage: {stage4_bottom_ok}")
-    print(f"👑 Total Approved Signals: {qualifying_count}")
+    print(f"👑 Total Approved Signals Broadcasted: {qualifying_count}")
     print("------------------------------------------------")
 
     save_sent_signals(sent_signals)
-    print(f"=== [SCANNER] Scan completed. Signals broadcasted: {qualifying_count} ===\n")
+    print(f"=== [SCANNER] Scan completed. ===\n")
 
 
 if __name__ == "__main__":
