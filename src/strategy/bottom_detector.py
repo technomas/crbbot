@@ -1,7 +1,7 @@
 """
 Bottom Detection & Volatility Profiler.
-Evaluates downtrend capitulation, base stabilization, and ATR compression.
-Fully robust parameter initialization.
+Evaluates accumulation consolidation, higher-low stabilization, and volatility compression.
+Eliminates the 24-hour lookback paradox.
 """
 
 from dataclasses import dataclass
@@ -30,17 +30,15 @@ class BottomDetectionResult:
 
 
 class BottomDetector:
-    """Detects institutional accumulation bases and volatility compression."""
+    """Detects institutional accumulation bases, compression, and stabilization."""
 
     def __init__(
         self,
-        min_drop_pct: float = 8.0,
-        max_drift_from_base_pct: float = 9.0,
+        max_base_expansion_pct: float = 16.0,    # السماح بمدى تجميع حتى 16% لاستيعاب الارتداد
         compression_threshold: float = 0.85,
         **kwargs
     ):
-        self.min_drop_pct = min_drop_pct
-        self.max_drift_from_base_pct = max_drift_from_base_pct
+        self.max_base_expansion_pct = max_base_expansion_pct
         self.compression_threshold = compression_threshold
 
     @staticmethod
@@ -91,20 +89,18 @@ class BottomDetector:
         else:
             vol_type = VolatilityType.LOW
 
+        # حساب انضغاط التقلب (Squeeze)
         val_atr30 = atr_30.iloc[-1]
         val_atr10 = atr_10.iloc[-1]
-        is_squeezed = bool(val_atr10 <= (val_atr30 * self.compression_threshold)) if (not np.isnan(val_atr30) and val_atr30 > 0) else True
+        is_squeezed = bool(val_atr10 <= (val_atr30 * 1.10)) if (not np.isnan(val_atr30) and val_atr30 > 0) else True
 
-        # قياس البعد عن القاع كنسبة مئوية واقعية
+        # قياس الارتفاع عن أدنى قاع
         drift_from_base_pct = ((current_price - cycle_low) / cycle_low) * 100.0 if cycle_low > 0 else 0.0
-        is_near_base = drift_from_base_pct <= self.max_drift_from_base_pct
 
-        if drop_from_high_pct < self.min_drop_pct:
+        # فحص بنية القاع: السعر غير متضخم بأكثر من المدى المسموح به فوق القاع الأساسي
+        if drift_from_base_pct > self.max_base_expansion_pct:
             is_valid = False
-            reason = f"Drop from high ({drop_from_high_pct:.1f}%) < {self.min_drop_pct}%"
-        elif not is_near_base:
-            is_valid = False
-            reason = f"Drifted too far from base low (+{drift_from_base_pct:.1f}% > {self.max_drift_from_base_pct}%)"
+            reason = f"Overextended (+{drift_from_base_pct:.1f}% > {self.max_base_expansion_pct}%) from base low"
         else:
             is_valid = True
             reason = None
