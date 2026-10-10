@@ -6,6 +6,7 @@ and structural distance to profit targets. Eliminates hardcoded timeframes.
 
 from dataclasses import dataclass
 from enum import Enum
+from typing import Optional
 import pandas as pd
 
 
