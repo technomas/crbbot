@@ -1,6 +1,7 @@
 """
 Bottom Detection & Volatility Profiler.
 Evaluates downtrend capitulation, base stabilization, and ATR compression.
+Fully robust parameter initialization.
 """
 
 from dataclasses import dataclass
@@ -33,11 +34,14 @@ class BottomDetector:
 
     def __init__(
         self,
-        min_drop_pct: float = 8.0,              # هبوط تجميعي سابق 8% أو أكثر
-        max_drift_from_base_pct: float = 9.0    # السماح بارتداد حتى 9% فوق القاع
+        min_drop_pct: float = 8.0,
+        max_drift_from_base_pct: float = 9.0,
+        compression_threshold: float = 0.85,
+        **kwargs
     ):
         self.min_drop_pct = min_drop_pct
         self.max_drift_from_base_pct = max_drift_from_base_pct
+        self.compression_threshold = compression_threshold
 
     @staticmethod
     def calculate_atr(df: pd.DataFrame, period: int = 14) -> pd.Series:
@@ -89,9 +93,9 @@ class BottomDetector:
 
         val_atr30 = atr_30.iloc[-1]
         val_atr10 = atr_10.iloc[-1]
-        is_squeezed = bool(val_atr10 <= (val_atr30 * 0.90)) if (not np.isnan(val_atr30) and val_atr30 > 0) else True
+        is_squeezed = bool(val_atr10 <= (val_atr30 * self.compression_threshold)) if (not np.isnan(val_atr30) and val_atr30 > 0) else True
 
-        # قياس البعد عن القاع كنسبة مئوية واقعية (وليس ATR ضيق)
+        # قياس البعد عن القاع كنسبة مئوية واقعية
         drift_from_base_pct = ((current_price - cycle_low) / cycle_low) * 100.0 if cycle_low > 0 else 0.0
         is_near_base = drift_from_base_pct <= self.max_drift_from_base_pct
 
