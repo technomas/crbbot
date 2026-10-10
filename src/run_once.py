@@ -1,6 +1,6 @@
 """
 Main Execution Scanner Pipeline with Interactive Funnel Telemetry.
-Enhanced with Dynamic Timeframe Horizons and Dual 24h Price Change Validation.
+Enhanced with Dynamic Timeframe Horizons and Real-Time Diagnostic Logging.
 """
 
 import json
@@ -51,7 +51,7 @@ def main():
     universe_mgr = UniverseManager(UniverseFilterConfig(min_24h_volume_usd=min_volume, max_spread_pct=0.60))
     client = MexcSpotClient()
     pivot_engine = PivotEngine(max_allowed_distance_pct=14.0)
-    bottom_detector = BottomDetector(min_drop_pct=8.0, compression_threshold=0.85)
+    bottom_detector = BottomDetector(max_base_expansion_pct=16.0)
     confluence_engine = ConfluenceEngine()
     trade_engine = TradeMechanicsEngine()
     timeframe_engine = DynamicTimeframeEngine()
@@ -74,8 +74,9 @@ def main():
 
     print(f"💎 [STAGE 2] Volume & Spread Qualified Pairs: {len(qualified_pairs)}")
 
+    # فحص أفضل 75 زوجاً مؤهلاً
     qualified_pairs.sort(key=lambda x: x[0].volume_24h_usd, reverse=True)
-    target_pairs = qualified_pairs[:60]
+    target_pairs = qualified_pairs[:75]
     print(f"🔍 [STAGE 3] Scanning {len(target_pairs)} candidate pairs across all engines...")
 
     qualifying_count = 0
@@ -95,18 +96,23 @@ def main():
 
             current_price = pair.current_price
 
+            # فحص المنطقة المحورية CPR
             pivot_res = pivot_engine.evaluate_price_location(df_15m, current_price)
             if not pivot_res.is_buy_eligible:
                 continue
             stage3_pivot_ok += 1
 
+            # فحص قاع التجميع
             bottom_res = bottom_detector.analyze_bottom(df_15m, current_price)
             if not bottom_res.is_bottom_valid:
                 continue
             stage4_bottom_ok += 1
 
+            # فحص المحركات الثلاثة (قاعدة 2 من 3)
             wall_res = client.fetch_order_book_walls(symbol, depth=30)
             confluence_res = confluence_engine.evaluate(symbol, df_15m, wall_res, pivot_res)
+
+            print(f"   🔎 [EVALUATING] {symbol} | CPR: OK (+{pivot_res.distance_pct}%) | Bottom: OK | Engines: {confluence_res.active_engines_count}/3 ({confluence_res.active_sources})")
 
             if confluence_res.status != ConfluenceStatus.APPROVED:
                 continue
