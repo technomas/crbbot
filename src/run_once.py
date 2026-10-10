@@ -1,11 +1,12 @@
 """
 Main Execution Scanner Pipeline with Interactive Funnel Telemetry.
-Scans MEXC Spot, logs qualification counts at each stage, and broadcasts signals.
+Enhanced with Dynamic Timeframe Horizons and Dual 24h Price Change Validation.
 """
 
 import json
 import os
 import time
+from typing import Dict, Any
 
 from src.data.universe import UniverseManager, UniverseFilterConfig
 from src.data.mexc_client import MexcSpotClient
@@ -13,13 +14,14 @@ from src.strategy.pivot_engine import PivotEngine
 from src.strategy.bottom_detector import BottomDetector
 from src.strategy.confluence_engine import ConfluenceEngine, ConfluenceStatus
 from src.strategy.trade_mechanics import TradeMechanicsEngine
+from src.strategy.timeframe_engine import DynamicTimeframeEngine
 from src.telegram.broadcaster import format_crypto_hand_signal, send_telegram_alert
 
 STATE_FILE = "data/sent_signals.json"
 DEDUPLICATION_WINDOW_SECONDS = 4 * 3600
 
 
-def load_sent_signals():
+def load_sent_signals() -> Dict[str, float]:
     if not os.path.exists(STATE_FILE):
         return {}
     try:
@@ -31,7 +33,7 @@ def load_sent_signals():
         return {}
 
 
-def save_sent_signals(state):
+def save_sent_signals(state: Dict[str, float]) -> None:
     os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
     with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump(state, f, indent=2)
@@ -49,9 +51,10 @@ def main():
     universe_mgr = UniverseManager(UniverseFilterConfig(min_24h_volume_usd=min_volume, max_spread_pct=0.60))
     client = MexcSpotClient()
     pivot_engine = PivotEngine(max_allowed_distance_pct=14.0)
-    bottom_detector = BottomDetector(min_drop_pct=8.0, max_drift_from_base_pct=9.0)
+    bottom_detector = BottomDetector(min_drop_pct=8.0, compression_threshold=0.85)
     confluence_engine = ConfluenceEngine()
     trade_engine = TradeMechanicsEngine()
+    timeframe_engine = DynamicTimeframeEngine()
 
     sent_signals = load_sent_signals()
 
@@ -71,8 +74,8 @@ def main():
 
     print(f"💎 [STAGE 2] Volume & Spread Qualified Pairs: {len(qualified_pairs)}")
 
-    # فحص أفضل 100 زوج مؤهل لتغطية عملات الـ 500k-850k
-    target_pairs = qualified_pairs[:100]
+    qualified_pairs.sort(key=lambda x: x[0].volume_24h_usd, reverse=True)
+    target_pairs = qualified_pairs[:60]
     print(f"🔍 [STAGE 3] Scanning {len(target_pairs)} candidate pairs across all engines...")
 
     qualifying_count = 0
@@ -101,7 +104,6 @@ def main():
             if not bottom_res.is_bottom_valid:
                 continue
             stage4_bottom_ok += 1
-            print(f"   🔎 [CANDIDATE IN BASE] {symbol} (Drop: {bottom_res.drop_from_high_pct}% | Above Pivot: +{pivot_res.distance_pct}%)")
 
             wall_res = client.fetch_order_book_walls(symbol, depth=30)
             confluence_res = confluence_engine.evaluate(symbol, df_15m, wall_res, pivot_res)
@@ -109,7 +111,9 @@ def main():
             if confluence_res.status != ConfluenceStatus.APPROVED:
                 continue
 
-            change_24h = float(ticker.get("percentage") or 0.0)
+            rolling_24h = getattr(pair, "rolling_24h_change_pct", float(ticker.get("percentage") or 0.0))
+            utc_daily = getattr(pair, "utc_daily_change_pct", rolling_24h)
+
             trade_plan = trade_engine.build_trade_plan(
                 symbol=symbol,
                 entry_price=current_price,
@@ -117,19 +121,28 @@ def main():
                 current_atr=bottom_res.current_atr
             )
 
+            tf_res = timeframe_engine.evaluate_horizon(
+                current_price=current_price,
+                tp1_price=trade_plan.tp1_price,
+                df_15m=df_15m,
+                current_atr_15m=bottom_res.current_atr
+            )
+
             message = format_crypto_hand_signal(
                 symbol_raw=symbol,
-                change_24h=change_24h,
                 confluence=confluence_res,
                 pivot=pivot_res,
                 bottom=bottom_res,
                 trade=trade_plan,
-                wall=wall_res
+                wall=wall_res,
+                rolling_24h_change=rolling_24h,
+                utc_daily_change=utc_daily,
+                tf_analysis=tf_res
             )
 
             print(f"\n🎯 [QUALIFIED GEM FOUND] 🚀 {symbol}")
-            print(f"   • Active Engines: {confluence_res.active_engines_count}/3 ({confluence_res.active_sources})")
-            print(f"   • Confidence Score: {confluence_res.confidence_score}%")
+            print(f"   • Engines: {confluence_res.active_engines_count}/3 ({confluence_res.active_sources})")
+            print(f"   • Expected Horizon: {tf_res.expected_horizon.value}")
             print(f"   • Entry: {trade_plan.entry_price} | SL: {trade_plan.stop_loss_price} (-{trade_plan.stop_loss_distance_pct}%)")
             print(f"   • TP1: {trade_plan.tp1_price} | TP2: {trade_plan.tp2_price} | TP3: {trade_plan.tp3_price}")
 
@@ -146,17 +159,17 @@ def main():
             if qualifying_count >= 3:
                 break
 
-        except Exception:
+        except Exception as err:
             continue
 
     print("\n----------------- SCAN SUMMARY -----------------")
     print(f"🧭 Passed CPR Pivot Stage: {stage3_pivot_ok}")
     print(f"📉 Passed Accumulation Bottom Stage: {stage4_bottom_ok}")
-    print(f"👑 Total Approved Signals Broadcasted: {qualifying_count}")
+    print(f"👑 Total Approved Signals: {qualifying_count}")
     print("------------------------------------------------")
 
     save_sent_signals(sent_signals)
-    print(f"=== [SCANNER] Scan completed. ===\n")
+    print(f"=== [SCANNER] Scan completed. Signals broadcasted: {qualifying_count} ===\n")
 
 
 if __name__ == "__main__":
