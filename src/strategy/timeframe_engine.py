@@ -57,11 +57,10 @@ class DynamicTimeframeEngine:
         atr_pct = (current_atr_15m / current_price) * 100.0
 
         # 3. حساب عدد شمعات الـ 15 دقيقة النظرية للوصول للهدف
-        # نضرب بمعامل ازدحام السوق (Market Friction Factor = 2.5) لأن السعر لا يتحرك في خط مستقيم
         bars_needed = (target_distance_pct / max(0.1, atr_pct)) * 2.5
         hours_needed = (bars_needed * 15.0) / 60.0
 
-        # 4. تقييم الاتجاه الأكبر (إذا توافر فريم الساعة أو 4 ساعات)
+        # 4. تقييم الاتجاه الأكبر
         if df_1h is not None and len(df_1h) >= 20:
             sma20_1h = df_1h["close"].rolling(20).mean().iloc[-1]
             if current_price > sma20_1h * 1.01:
@@ -71,7 +70,7 @@ class DynamicTimeframeEngine:
             else:
                 macro_trend = "عرضي متماسك"
         else:
-            macro_trend = "فريم 15m مع تماسك قاع يومي"
+            macro_trend = "فريم 15m مع تماسك قاع الدورة"
 
         # 5. تصنيف الأفق الزمني بدقة رياضية
         if hours_needed <= 1.5:
