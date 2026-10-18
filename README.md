@@ -1,0 +1,78 @@
+# MEXC Spot Explosion / Transition Scanner — Repaired Build
+
+Read-only scanner for **MEXC Spot USDT pairs**. It sends informational Telegram alerts only; it does not place orders and has no exchange API keys. The system attempts to find three distinct stages: potential base/accumulation, early reversal, and confirmed breakout.
+
+## Important limits
+
+- `Signal score 0–100` is a heuristic ranking, **not a probability of profit**.
+- “Accumulation” means a technical pattern consistent with a base; it does not prove institutional buying.
+- No strategy backtest or statistical validation has been performed. A working program is not proof of signal quality or profitability.
+- The project only calls public MEXC REST market-data endpoints (`ticker/24hr`, `klines`, `depth`). It never sends exchange orders.
+- Default mode is **dry run**. Candidate messages are printed to logs, not sent to Telegram, until you explicitly enable sending.
+
+## Install (Windows / Linux)
+
+Use Python 3.10–3.12 (recommended 3.11). Open a terminal in the project directory:
+
+```bash
+python -m venv .venv
+```
+
+Windows PowerShell:
+```powershell
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+python -m compileall -q src tests
+python -m pytest -q
+python -m src.runner
+```
+
+Linux/macOS:
+```bash
+source .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
+python -m pytest -q
+python -m src.runner
+```
+
+The scanner needs internet access to the public MEXC REST API. No MEXC account/key is needed.
+
+## Read the first run
+
+The run prints counts for ticker universe selection, classified states, candidates, order-book failures, errors, and the most common rejection reasons. This is intentional: a zero-signal run should show where candidates were rejected instead of silently skipping every symbol. Network/API errors are shown with endpoint context, not credentials.
+
+`python -m src.runner` uses `runtime.dry_run=true` in `config/settings.json`. It prints the complete candidate alert but does not send it.
+
+To send Telegram alerts after reviewing dry-run output:
+
+1. Create a Telegram bot and obtain its token and destination chat ID.
+2. Set environment variables `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` (or create `.env` based on `.env.example`).
+3. Change `runtime.dry_run` to `false` in `config/settings.json`, **or explicitly run** `python -m src.runner --send`.
+4. Never publish `.env` or bot credentials. `.env` is git-ignored.
+
+A successful Telegram HTTP 200 is not sufficient by itself: the sender also checks Telegram's JSON `ok` field. Failed messages are not marked as sent.
+
+## Strategy baseline
+
+- Dynamic USDT spot ticker universe; minimum 24h quote volume is `$500,000`; no maximum volume cap; top 120 eligible pairs are checked.
+- 1h candles define the setup; 4h candles define context; only candles whose close time has passed are used.
+- Early setup and breakout use separate scoring weights.
+- The scanner does not require every early setup to already be in an established uptrend; that would contradict the goal of detecting transition from a downtrend.
+- Missing order-book data is reported and receives a conservative score; it no longer automatically blocks every early candidate. Excessive observed ticker spread remains a rejection gate.
+- Duplicate fingerprint uses symbol + action + latest closed 1h candle, not a floating price that changes every run.
+
+Thresholds are an initial, unvalidated baseline. Do not interpret them as optimized or calibrated. Signal quality should be judged with logged forward outcomes / backtesting, including fees, slippage, maximum adverse excursion, target-hit ordering, and out-of-sample periods.
+
+## GitHub Actions
+
+- `.github/workflows/ci.yml` runs compile and tests on Python 3.10–3.12.
+- `.github/workflows/scanner.yml` supports manual dispatch and an hourly Sunday–Thursday UTC schedule. Scheduled runs only occur from the repository's default branch, and GitHub may delay scheduled workflows.
+- Add `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` as repository Actions secrets before enabling real delivery.
+- The workflow has read-only repository permissions. It does not commit code or change repository files. Cache-based state is best-effort; treat persistent deduplication across independent workflow runs as not guaranteed.
+- Dangerous repository-wipe and user-input shell/unzip workflows from the original archive were removed from this repaired copy.
+
+## Project test status
+
+The included unit/regression suite checks scoring paths, RSI edge cases, timestamp-aligned relative strength, invalid OHLC rejection, universe percentage parsing, and state persistence. Passing unit tests does not verify live MEXC connectivity or profitability. The first local run is the live API smoke test; inspect the console diagnostics before enabling Telegram.
