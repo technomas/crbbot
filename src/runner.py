@@ -56,7 +56,7 @@ def main() -> None:
 
     pairs.sort(key=lambda x: x.volume_24h_usd, reverse=True)
 
-    top_n = int(universe_cfg.get("top_n_by_volume", 60))
+    top_n = int(universe_cfg.get("top_n_by_volume", 200))
     pairs = pairs[:top_n]
 
     print(f"[SCANNER] Qualified pairs after universe filter: {len(pairs)}")
@@ -67,7 +67,7 @@ def main() -> None:
             client.fetch_closed_ohlcv(
                 "BTC/USDT",
                 "1h",
-                int(exchange_cfg["candle_limit"].get("1h", 250)),
+                int(exchange_cfg["candle_limit"].get("1h", 200)),
             )
         )
     except Exception:
@@ -78,7 +78,7 @@ def main() -> None:
             client.fetch_closed_ohlcv(
                 "BTC/USDT",
                 "4h",
-                int(exchange_cfg["candle_limit"].get("4h", 250)),
+                int(exchange_cfg["candle_limit"].get("4h", 180)),
             )
         )
     except Exception:
@@ -93,7 +93,7 @@ def main() -> None:
     print(f"[SCANNER] BTC regime: {regime.value}")
 
     sent_count = 0
-    max_signals = int(universe_cfg.get("max_signals_per_run", 3))
+    max_signals = int(universe_cfg.get("max_signals_per_run", 5))
 
     for pair in pairs:
         if sent_count >= max_signals:
@@ -106,7 +106,7 @@ def main() -> None:
                 client.fetch_closed_ohlcv(
                     symbol,
                     "1h",
-                    int(exchange_cfg["candle_limit"].get("1h", 250)),
+                    int(exchange_cfg["candle_limit"].get("1h", 200)),
                 )
             )
 
@@ -117,7 +117,7 @@ def main() -> None:
                 client.fetch_closed_ohlcv(
                     symbol,
                     "4h",
-                    int(exchange_cfg["candle_limit"].get("4h", 250)),
+                    int(exchange_cfg["candle_limit"].get("4h", 180)),
                 )
             )
 
