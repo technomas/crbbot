@@ -1,49 +1,49 @@
 name: MEXC Spot Scanner
 
 on:
-#  schedule:
-#    - cron: "0 * * * *"
+  schedule:
+    # GitHub Actions cron uses UTC. Runs hourly Sunday through Thursday.
+    - cron: "0 * * * 0-4"
   workflow_dispatch:
 
 concurrency:
   group: mexc-spot-scanner
   cancel-in-progress: false
 
+permissions:
+  contents: read
+
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
-
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
           cache: pip
-
       - name: Install dependencies
-        run: |
-          python -m pip install --upgrade pip
-          pip install -r requirements.txt
-
-      - name: Prepare state directory
-        run: |
-          mkdir -p data
-
+        run: python -m pip install -r requirements.txt
       - name: Restore signal state
         uses: actions/cache@v4
         with:
           path: data/sent_signals.json
-          key: sent-signals-${{ github.run_id }}
+          key: signal-state-${{ runner.os }}-${{ github.ref_name }}-${{ github.run_id }}
           restore-keys: |
-            sent-signals-
-
+            signal-state-${{ runner.os }}-${{ github.ref_name }}-
       - name: Run scanner
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: |
-          python -m src.runner
+        run: python -m src.runner
+      - name: Upload scanner diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scanner-log-${{ github.run_id }}
+          path: data/sent_signals.json
+          if-no-files-found: ignore
+          retention-days: 14
