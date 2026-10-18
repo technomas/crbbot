@@ -1,1 +1,0 @@
-"""Unit tests package for MEXC Spot Signal Scanner."""
