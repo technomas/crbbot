@@ -5,8 +5,8 @@
     "structure_timeframe": "4h",
     "trend_timeframe": "1d",
     "candle_limit": {
-      "1h": 250,
-      "4h": 250,
+      "1h": 200,
+      "4h": 180,
       "1d": 120
     },
     "request_timeout_ms": 10000,
@@ -19,8 +19,8 @@
     "min_volume_usd": 250000.0,
     "max_volume_usd": null,
     "max_spread_pct": 0.6,
-    "top_n_by_volume": 60,
-    "max_signals_per_run": 3,
+    "top_n_by_volume": 200,
+    "max_signals_per_run": 5,
     "min_price_usd": 0.000001
   },
   "strategy": {
