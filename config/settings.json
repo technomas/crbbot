@@ -17,7 +17,7 @@
   },
   "universe": {
     "min_volume_usd": 500000.0,
-    "max_volume_usd": null,
+    "max_volume_usd": 6000000.0,
     "max_spread_pct": 0.6,
     "top_n_by_volume": 200,
     "max_signals_per_run": 5,
