@@ -16,7 +16,7 @@
     "orderbook_notional_usd": 1000.0
   },
   "universe": {
-    "min_volume_usd": 250000.0,
+    "min_volume_usd": 500000.0,
     "max_volume_usd": null,
     "max_spread_pct": 0.6,
     "top_n_by_volume": 200,
