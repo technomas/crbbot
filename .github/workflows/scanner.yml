@@ -1,9 +1,9 @@
 name: MEXC Spot Scanner
 
 on:
-  schedule:
+#  schedule:
     # GitHub Actions cron uses UTC. Runs hourly Sunday through Thursday.
-    - cron: "0 * * * 0-4"
+#    - cron: "0 * * * 0-4"
   workflow_dispatch:
 
 concurrency:
