@@ -89,7 +89,7 @@
     "window_hours": 4
   },
   "runtime": {
-    "dry_run": true,
+    "dry_run": false,
     "log_rejections": true
   }
 }
