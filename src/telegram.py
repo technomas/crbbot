@@ -66,7 +66,7 @@ def format_signal_message(
             "المستويات الرئيسية:",
             f"- المقاومة المستخدمة: {feat.get('resistance', 0.0):.8f}",
             f"- الدعم المستخدم: {feat.get('support', 0.0):.8f}",
-            f"- مستوى الإبطال: {decision.invalidation_price:.8f}",
+            f"- وقف الخسارة: {decision.invalidation_price:.8f}",
             f"- المقاومة التالية: {next_resistance_text}",
             f"- هامش الصعود: {feat.get('headroom_pct', 0.0):.2f}%",
             "",
