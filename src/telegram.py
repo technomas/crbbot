@@ -1,7 +1,7 @@
 """
-Telegram formatting and sending.
+تنسيق وإرسال تليجرام.
 
-No secrets are printed in error messages.
+لا يتم طباعة أي أسرار في رسائل الخطأ.
 """
 
 from __future__ import annotations
@@ -21,32 +21,32 @@ def format_signal_message(
     liquidity: Optional[Dict[str, float]],
     pair: Any,
 ) -> str:
-    """Format signal message."""
+    """تنسيق رسالة الإشارة."""
     now = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
 
     score = decision.score
 
     lines = [
-        "🧠 MEXC Spot Setup Signal",
+        "🧠 إشارة إعداد تداول فوري (Spot) على MEXC",
         "━━━━━━━━━━━━━━━━━━━━━━",
-        f"Symbol: {decision.symbol}",
-        f"Classification: {decision.action}",
-        f"State: {decision.state}",
-        f"Time: {now}",
-        f"Signal price: {decision.entry_price:.8f}",
+        f"الرمز: {decision.symbol}",
+        f"التصنيف: {decision.action}",
+        f"الحالة: {decision.state}",
+        f"الوقت: {now}",
+        f"سعر الإشارة: {decision.entry_price:.8f}",
         "",
-        "Scores:",
-        f"- Final: {score.final if score else 0:.1f}/100",
-        f"- Structure: {score.structure if score else 0:.1f}/100",
-        f"- Accumulation: {score.accumulation if score else 0:.1f}/100",
-        f"- Volume: {score.volume if score else 0:.1f}/100",
-        f"- Breakout: {score.breakout if score else 0:.1f}/100",
-        f"- Relative strength: {score.relative_strength if score else 0:.1f}/100",
-        f"- Liquidity: {score.liquidity if score else 0:.1f}/100",
-        f"- Headroom: {score.headroom if score else 0:.1f}/100",
-        f"- Penalties: {score.penalties if score else 0:.1f}",
+        "التقييمات:",
+        f"- النهائي: {score.final if score else 0:.1f}/100",
+        f"- البنية: {score.structure if score else 0:.1f}/100",
+        f"- التراكم: {score.accumulation if score else 0:.1f}/100",
+        f"- الحجم: {score.volume if score else 0:.1f}/100",
+        f"- الاختراق: {score.breakout if score else 0:.1f}/100",
+        f"- القوة النسبية: {score.relative_strength if score else 0:.1f}/100",
+        f"- السيولة: {score.liquidity if score else 0:.1f}/100",
+        f"- هامش الصعود: {score.headroom if score else 0:.1f}/100",
+        f"- العقوبات: {score.penalties if score else 0:.1f}",
         "",
-        "Reasons:",
+        "الأسباب:",
     ]
 
     for reason in decision.reasons[:10]:
@@ -58,19 +58,19 @@ def format_signal_message(
     except (TypeError, ValueError):
         next_resistance_value = float("nan")
     next_resistance_text = (f"{next_resistance_value:.8f}" if math.isfinite(next_resistance_value)
-                            else "Unknown (no verified higher resistance found)")
+                            else "غير معروف (لم يتم العثور على مقاومة أعلى مؤكدة)")
 
     lines.extend(
         [
             "",
-            "Key levels:",
-            f"- Resistance used: {feat.get('resistance', 0.0):.8f}",
-            f"- Support used: {feat.get('support', 0.0):.8f}",
-            f"- Invalidation: {decision.invalidation_price:.8f}",
-            f"- Next resistance: {next_resistance_text}",
-            f"- Headroom: {feat.get('headroom_pct', 0.0):.2f}%",
+            "المستويات الرئيسية:",
+            f"- المقاومة المستخدمة: {feat.get('resistance', 0.0):.8f}",
+            f"- الدعم المستخدم: {feat.get('support', 0.0):.8f}",
+            f"- مستوى الإبطال: {decision.invalidation_price:.8f}",
+            f"- المقاومة التالية: {next_resistance_text}",
+            f"- هامش الصعود: {feat.get('headroom_pct', 0.0):.2f}%",
             "",
-            "Potential targets (not guaranteed):",
+            "الأهداف المحتملة (غير مضمونة):",
         ]
     )
 
@@ -81,21 +81,21 @@ def format_signal_message(
         lines.extend(
             [
                 "",
-                "Liquidity:",
-                f"- Spread: {liquidity.get('spread_pct', 0.0):.4f}%",
-                f"- Bid depth 1%: ${liquidity.get('bid_depth_1pct_usd', 0.0):,.0f}",
-                f"- Ask depth 1%: ${liquidity.get('ask_depth_1pct_usd', 0.0):,.0f}",
-                f"- Estimated slippage: {liquidity.get('est_slippage_pct', 0.0):.4f}%",
+                "السيولة:",
+                f"- فارق السعر (Spread): {liquidity.get('spread_pct', 0.0):.4f}%",
+                f"- عمق الشراء 1%: ${liquidity.get('bid_depth_1pct_usd', 0.0):,.0f}",
+                f"- عمق البيع 1%: ${liquidity.get('ask_depth_1pct_usd', 0.0):,.0f}",
+                f"- الانزلاق السعري المقدر: {liquidity.get('est_slippage_pct', 0.0):.4f}%",
             ]
         )
 
     lines.extend(
         [
             "",
-            "Risk note:",
-            "- This is not financial advice.",
-            "- Targets are structural scenarios, not guarantees.",
-            "- Spot analysis only; no order execution.",
+            "ملاحظة بخصوص المخاطر:",
+            "- هذه ليست نصيحة مالية.",
+            "- الأهداف هي سيناريوهات تحليلية وليست مضمونة.",
+            "- تحليل التداول الفوري (Spot) فقط؛ بدون تنفيذ للأوامر.",
         ]
     )
 
@@ -103,9 +103,9 @@ def format_signal_message(
 
 
 def send_telegram(text: str, bot_token: str, chat_id: str) -> bool:
-    """Send Telegram message. Errors are generic and do not leak token."""
+    """إرسال رسالة تليجرام. الأخطاء عامة ولا تسرب الرمز المميز (token)."""
     if not bot_token or not chat_id:
-        print("[Telegram] Credentials missing; skipping broadcast.")
+        print("[Telegram] بيانات الاعتماد مفقودة؛ تم تخطي الإرسال.")
         return False
 
     url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
@@ -117,17 +117,17 @@ def send_telegram(text: str, bot_token: str, chat_id: str) -> bool:
     try:
         resp = requests.post(url, json=payload, timeout=10)
         if resp.status_code != 200:
-            print(f"[Telegram] HTTP failure: {resp.status_code}")
+            print(f"[Telegram] فشل HTTP: {resp.status_code}")
             return False
         try:
             result = resp.json()
         except ValueError:
-            print("[Telegram] Invalid JSON response")
+            print("[Telegram] استجابة JSON غير صالحة")
             return False
         if result.get("ok") is not True:
-            print(f"[Telegram] API rejected message: {result.get('description', 'unknown error')}")
+            print(f"[Telegram] رفضت واجهة برمجة التطبيقات (API) الرسالة: {result.get('description', 'خطأ غير معروف')}")
             return False
         return True
     except requests.RequestException as exc:
-        print(f"[Telegram] Request failed: {type(exc).__name__}")
+        print(f"[Telegram] فشل الطلب: {type(exc).__name__}")
         return False
