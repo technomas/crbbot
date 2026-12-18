@@ -89,7 +89,10 @@
     "window_hours": 4
   },
   "runtime": {
-    "dry_run": false,
-    "log_rejections": true
-  }
+    "allow_send": false,
+    "log_rejections": true,
+    "log_level": "INFO",
+    "journal_path": "data/decisions.jsonl",
+    "symbol_delay_ms": 120
+  } 
 }
