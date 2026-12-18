@@ -49,11 +49,12 @@ def _liquidity_score(liq: Optional[Dict[str, float]], settings: Dict[str, Any]) 
     return round(0.4 * clamp(100 - spread / max_spread * 100) + 0.4 * clamp(depth / min_depth * 100) + 0.2 * clamp(100 - slip / max_slippage * 100), 2)
 
 def _build_targets(feat: Dict[str, Any], invalidation_price: float) -> Dict[str, float]:
+    """أهداف محسوبة فقط. حُذفت سيناريوهات +15/30/50/80% لأنها بلا أساس تحليلي (B36)."""
     entry = float(feat["close"])
     atr = max(float(feat.get("atr", 0)), entry * 0.002)
     resistance = float(feat.get("next_resistance", float("nan")))
+
     targets: Dict[str, float] = {}
-    # R targets use the actual distance to invalidation; ATR multiples are named separately.
     risk_per_unit = entry - invalidation_price
     if risk_per_unit > 0:
         targets["2R"] = round(entry + 2 * risk_per_unit, 10)
@@ -62,11 +63,6 @@ def _build_targets(feat: Dict[str, Any], invalidation_price: float) -> Dict[str,
     targets["ATR_3x"] = round(entry + 3 * atr, 10)
     if math.isfinite(resistance) and resistance > entry:
         targets["next_resistance"] = round(resistance, 10)
-    # These are illustrative upside scenarios, not forecasts or probability estimates.
-    targets["scenario_+15%"] = round(entry * 1.15, 10)
-    targets["scenario_+30%"] = round(entry * 1.30, 10)
-    targets["scenario_+50%"] = round(entry * 1.50, 10)
-    targets["scenario_+80%"] = round(entry * 1.80, 10)
     return targets
 
 def evaluate_signal(symbol: str, state_name: SymbolState, feat: Dict[str, Any], liquidity: Optional[Dict[str, float]], regime: MarketRegime, settings: Dict[str, Any]) -> SignalDecision:
