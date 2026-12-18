@@ -22,10 +22,11 @@ Windows PowerShell:
 ```powershell
 .\.venv\Scripts\Activate.ps1
 python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
+python -m pip install -r 
+requirements-dev.txt
 python -m compileall -q src tests
 python -m pytest -q
-python -m src.runner
+python -m src.runner --max-symbols 10
 ```
 
 Linux/macOS:
@@ -45,7 +46,16 @@ The run prints counts for ticker universe selection, classified states, candidat
 
 `python -m src.runner` uses `runtime.dry_run=true` in `config/settings.json`. It prints the complete candidate alert but does not send it.
 
-To send Telegram alerts after reviewing dry-run output:
+To send Telegram alerts, TWO independent locks must both allow it:
+
+1. Set `runtime.allow_send` to `true` in `config/settings.json`.
+2. Pass the `--send` flag explicitly: `python -m src.runner --send`.
+
+Either lock alone is not enough. A legacy `runtime.dry_run: true`, if present,
+acts as an additional kill switch. Default configuration sends nothing.
+
+Set `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` as environment variables or
+GitHub Actions secrets. A local `.env` is optional and is git-ignored.
 
 1. Create a Telegram bot and obtain its token and destination chat ID.
 2. Set environment variables `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` (or create `.env` based on `.env.example`).
