@@ -20,7 +20,7 @@ if str(ROOT) not in sys.path:
 
 from src.classifier import SymbolState, classify_symbol
 from src.features import add_indicators, build_feature_snapshot
-from src.regime import MarketRegime, classify_btc_regime
+from src.regime import classify_btc_regime
 from src.scoring import evaluate_signal
 
 
