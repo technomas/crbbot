@@ -197,7 +197,7 @@ def main() -> None:
                 continue
 
             last_ts = df_1h["timestamp"].iloc[-1]
-            feat["signal_candle_close_utc"] = (last_ts + __import__("pandas").Timedelta(hours=1)).isoformat()
+            feat["signal_candle_close_utc"] = (last_ts + pd.TimedeltaTimedelta(hours=1)).isoformat()
             feat["ticker_spread_pct"] = float(pair.spread_pct)
             feat["volume_24h_usd"] = float(pair.volume_24h_usd)
             stats["features_built"] += 1
