@@ -1,6 +1,7 @@
 """تشغيل مسح MEXC مع قفل إرسال بمفتاحين وسجل قرارات قابل للتدقيق."""
 from __future__ import annotations
 
+import pandas as pd
 import argparse
 import json
 import logging
