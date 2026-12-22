@@ -1,98 +1,73 @@
 {
   "exchange": {
-    "quote_asset": "USDT",
-    "signal_timeframe": "1h",
-    "structure_timeframe": "4h",
-    "trend_timeframe": "1d",
-    "candle_limit": {
-      "1h": 220,
-      "4h": 180,
-      "1d": 120
-    },
-    "request_timeout_ms": 12000,
-    "max_retries": 2,
-    "retry_backoff_seconds": 0.7,
-    "orderbook_depth_limit": 50,
-    "orderbook_notional_usd": 1000.0
+    "base_url": "https://api.mexc.com",
+    "timeout_s": 12.0,
+    "max_retries": 3,
+    "backoff_s": 0.6,
+    "rate_limit_rps": 8.0,
+    "max_workers": 6,
+    "kline_limit": 500,
+    "depth_limit": 100,
+    "aggtrades_limit": 1000,
+    "server_time_sync": true
+  },
+  "quality": {
+    "min_bars_1h": 260,
+    "min_bars_4h": 210,
+    "max_gap_bars": 0,
+    "max_stale_bars": 1,
+    "max_zero_volume_ratio": 0.05,
+    "min_history_hours": 336
   },
   "universe": {
     "quote_asset": "USDT",
-    "min_volume_usd": 500000.0,
-    "max_volume_usd": null,
-    "max_spread_pct": 0.6,
-    "top_n_by_volume": 120,
-    "max_signals_per_run": 5,
-    "min_price_usd": 1e-06
+    "min_quote_volume_24h": 1000000.0,
+    "max_spread_pct": 0.35,
+    "top_n": 150,
+    "min_price": 1e-06,
+    "exclude_leveraged": true,
+    "exclude_bases": ["USDC","FDUSD","TUSD","DAI","USDP","USDE","USD1","PYUSD","BUSD","USTC","AEUR","EUR","EURI","XUSD","USDD","GUSD","FRAX","LUSD","CRVUSD","USDJ","USDX"]
   },
-  "strategy": {
-    "min_bars": 80,
-    "resistance_lookback": 120,
-    "support_lookback": 120,
-    "fractal_k": 3,
-    "min_rvol_breakout": 1.4,
-    "max_runup_from_support_pct": 35.0,
-    "max_distance_from_breakout_atr": 2.5,
-    "min_headroom_pct": 8.0,
-    "max_spread_pct_signal": 0.6,
-    "min_depth_usd": 3000.0,
-    "max_est_slippage_pct": 0.5,
-    "min_relative_strength_72h": -5.0,
-    "allow_early_setup": true,
-    "strong_bear_requires_relative_strength": 3.0,
-    "unknown_liquidity_score": 45.0,
-    "min_liquidity_score_confirmed": 35.0,
-    "min_liquidity_score_early": 25.0,
-    "max_rsi_for_early": 76.0,
-    "max_rsi_for_breakout": 82.0,
-    "min_breakout_close_location": 0.6,
-    "min_reversal_close_location": 0.55,
-    "min_base_close_location": 0.45,
-    "require_btc_context": true
+  "features": {
+    "atr_period": 14,
+    "rsi_period": 14,
+    "adx_period": 14,
+    "ema_fast": 20,
+    "ema_slow": 50,
+    "ema_trend": 200,
+    "bb_period": 20,
+    "bb_k": 2.0,
+    "kc_period": 20,
+    "kc_mult": 1.5,
+    "er_period": 20,
+    "slope_window": 30,
+    "pivot_k": 3,
+    "level_tol_atr": 0.35,
+    "level_lookback": 240,
+    "rvol_window": 20,
+    "percentile_window": 180,
+    "rs_window": 72,
+    "beta_window": 168,
+    "profile_bins": 48,
+    "profile_lookback": 180,
+    "value_area_pct": 0.70,
+    "absorption_window": 12,
+    "sweep_lookback": 6
   },
-  "scoring": {
-    "confirmed_threshold": 65.0,
-    "early_threshold": 48.0,
-    "penalties": {
-      "late_entry": 8.0,
-      "strong_bear_market": 8.0,
-      "low_depth": 5.0,
-      "near_resistance": 5.0
-    },
-    "weights_by_state": {
-      "breakout": {
-        "structure": 0.2,
-        "accumulation": 0.08,
-        "volume": 0.2,
-        "breakout": 0.2,
-        "relative_strength": 0.1,
-        "liquidity": 0.12,
-        "headroom": 0.1
-      },
-      "early": {
-        "structure": 0.22,
-        "accumulation": 0.22,
-        "volume": 0.1,
-        "breakout": 0.06,
-        "relative_strength": 0.12,
-        "liquidity": 0.12,
-        "headroom": 0.16
-      }
-    }
+  "context": {
+    "btc_symbol": "BTC/USDT",
+    "bear_ret_atr": -1.5,
+    "bull_ret_atr": 1.5,
+    "vol_window": 180
   },
-  "risk": {
-    "fee_pct": 0.1,
-    "slippage_pct": 0.15,
-    "invalidation_atr_multiplier": 0.5
-  },
-  "dedup": {
-    "state_file": "data/sent_signals.json",
-    "window_hours": 4
+  "micro": {
+    "book_band_pct": 1.0,
+    "probe_notional_usd": 1000.0,
+    "large_trade_quantile": 0.95,
+    "min_trade_coverage_s": 120
   },
   "runtime": {
-    "allow_send": false,
-    "log_rejections": true,
-    "log_level": "INFO",
-    "journal_path": "data/decisions.jsonl",
-    "symbol_delay_ms": 120
-  } 
+    "dry_run": true,
+    "log_level": "INFO"
+  }
 }
