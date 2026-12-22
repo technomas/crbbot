@@ -1,0 +1,40 @@
+# ===== الأسرار: لا تُرفع أبدًا =====
+.env
+.env.*
+!.env.example
+
+# ===== البيئات الافتراضية =====
+.venv/
+venv/
+env/
+ENV/
+
+# ===== مخلّفات Python =====
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+
+# ===== ذاكرات الأدوات =====
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# ===== بيانات التشغيل والتقارير =====
+data/*
+!data/.gitkeep
+reports/
+backtest_trades.csv
+*.log
+*.parquet
+*.sqlite
+*.sqlite3
+
+# ===== نظام التشغيل والمحرّر =====
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
