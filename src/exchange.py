@@ -1,141 +1,361 @@
-"""Read-only MEXC Spot REST client. No API keys or order endpoints are used."""
+"""Read-only MEXC Spot REST client.
+
+Fixes vs legacy:
+  * token-bucket rate limiting + thread-local sessions
+  * retry ONLY on transient failures; honours Retry-After; never retries 4xx (418 = IP ban)
+  * circuit breaker
+  * server-time synchronisation (no local-clock look-ahead)
+  * keeps quoteVolume (kline field 7) instead of discarding it
+  * exchangeInfo driven symbol metadata (status / tickSize / stepSize / minNotional)
+  * no silent row dropping: dropped-row counters are exposed via DataFrame.attrs
+"""
 from __future__ import annotations
 
+import logging
+import random
+import threading
 import time
-from typing import Any, Dict
+from dataclasses import dataclass
+from typing import Any
 
+import numpy as np
 import pandas as pd
 import requests
 
-BASE_URL = "https://api.mexc.com"
-TIMEFRAME_MS = {"1m": 60_000, "5m": 300_000, "15m": 900_000, "30m": 1_800_000,
-                "1h": 3_600_000, "4h": 14_400_000, "1d": 86_400_000}
-# MEXC Spot REST names its 60-minute interval "60m" (not "1h").
-MEXC_INTERVAL = {"1m": "1m", "5m": "5m", "15m": "15m", "30m": "30m",
-                 "1h": "60m", "4h": "4h", "1d": "1d"}
+from qscan.config import Config
+from qscan.timeutil import bar_close_ms, mexc_interval, tf_ms
+
+log = logging.getLogger(__name__)
+
+_ENABLED_STATUS = {"1", "ENABLED", "TRADING", "ONLINE", "ENABLE"}
+OHLCV_COLS = ["ts", "open", "high", "low", "close", "volume", "quote_volume", "close_time"]
 
 
-class ExchangeClient:
-    """Public MEXC Spot API wrapper with bounded retries and explicit timeouts."""
-    def __init__(self, settings: Dict[str, Any]):
-        self.settings = settings
-        cfg = settings.get("exchange", {})
-        self.timeout = max(2, float(cfg.get("request_timeout_ms", 10000)) / 1000)
-        self.max_retries = max(0, int(cfg.get("max_retries", 2)))
-        self.backoff = max(0.1, float(cfg.get("retry_backoff_seconds", 0.5)))
-        self.session = requests.Session()
-        self.session.headers.update({"User-Agent": "MEXC-Spot-Setup-Scanner/1.0"})
+class MEXCError(RuntimeError):
+    def __init__(self, msg: str, *, status: int | None = None, retryable: bool = False):
+        super().__init__(msg)
+        self.status = status
+        self.retryable = retryable
 
-    def _get(self, path: str, params: dict | None = None) -> Any:
-        last_error: Exception | None = None
+
+@dataclass(frozen=True)
+class SymbolInfo:
+    symbol: str          # canonical, e.g. "BTC/USDT"
+    raw_symbol: str      # exchange form, e.g. "BTCUSDT"
+    base: str
+    quote: str
+    enabled: bool
+    spot_allowed: bool
+    tick_size: float
+    step_size: float
+    min_notional: float
+
+
+class _RateLimiter:
+    """Thread-safe token bucket."""
+
+    def __init__(self, rps: float) -> None:
+        self._rps = float(rps)
+        self._capacity = max(1.0, float(rps))
+        self._tokens = self._capacity
+        self._t = time.monotonic()
+        self._lock = threading.Lock()
+
+    def acquire(self) -> None:
+        while True:
+            with self._lock:
+                now = time.monotonic()
+                self._tokens = min(self._capacity, self._tokens + (now - self._t) * self._rps)
+                self._t = now
+                if self._tokens >= 1.0:
+                    self._tokens -= 1.0
+                    return
+                wait = (1.0 - self._tokens) / self._rps
+            time.sleep(wait)
+
+
+class _CircuitBreaker:
+    def __init__(self, threshold: int = 8, cooldown_s: float = 60.0) -> None:
+        self._threshold = threshold
+        self._cooldown = cooldown_s
+        self._fails = 0
+        self._opened_at = 0.0
+        self._lock = threading.Lock()
+
+    def allow(self) -> bool:
+        with self._lock:
+            if self._fails < self._threshold:
+                return True
+            return (time.monotonic() - self._opened_at) >= self._cooldown
+
+    def record(self, ok: bool) -> None:
+        with self._lock:
+            if ok:
+                self._fails = 0
+            else:
+                self._fails += 1
+                if self._fails == self._threshold:
+                    self._opened_at = time.monotonic()
+                    log.warning("circuit breaker opened after %d consecutive failures", self._fails)
+
+
+def _f(x: Any) -> float | None:
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return None
+    return v if np.isfinite(v) else None
+
+
+class MEXCClient:
+    def __init__(self, cfg: Config) -> None:
+        self.cfg = cfg
+        self.base_url = cfg.str("exchange.base_url").rstrip("/")
+        self.timeout = cfg.num("exchange.timeout_s")
+        self.max_retries = cfg.int("exchange.max_retries")
+        self.backoff = cfg.num("exchange.backoff_s")
+        self._limiter = _RateLimiter(cfg.num("exchange.rate_limit_rps"))
+        self._breaker = _CircuitBreaker()
+        self._local = threading.local()
+        self._time_offset_ms = 0
+        self._time_lock = threading.Lock()
+        if cfg.bool("exchange.server_time_sync"):
+            self.sync_server_time()
+
+    # ---------------- transport ----------------
+
+    @property
+    def _session(self) -> requests.Session:
+        s = getattr(self._local, "session", None)
+        if s is None:
+            s = requests.Session()
+            s.headers.update({"User-Agent": "TechnomasQuantSpot/3.0", "Accept": "application/json"})
+            self._local.session = s
+        return s
+
+    def sync_server_time(self) -> int:
+        """Compute server-minus-local clock offset in milliseconds."""
+        try:
+            t0 = time.time() * 1000.0
+            payload = self._request("/api/v3/time", None, _sync=True)
+            t1 = time.time() * 1000.0
+            server = _f(payload.get("serverTime") if isinstance(payload, dict) else None)
+            if server is not None:
+                with self._time_lock:
+                    self._time_offset_ms = int(server - (t0 + t1) / 2.0)
+                log.info("server time offset = %d ms", self._time_offset_ms)
+        except Exception as exc:  # fail-safe: keep offset 0 but warn loudly
+            log.warning("server time sync failed (%s); using local clock", type(exc).__name__)
+        return self._time_offset_ms
+
+    def now_ms(self) -> int:
+        with self._time_lock:
+            return int(time.time() * 1000.0) + self._time_offset_ms
+
+    def _request(self, path: str, params: dict | None, *, _sync: bool = False) -> Any:
+        if not _sync and not self._breaker.allow():
+            raise MEXCError("circuit breaker open: refusing request", retryable=False)
+
+        last: Exception | None = None
         for attempt in range(self.max_retries + 1):
+            self._limiter.acquire()
             try:
-                response = self.session.get(BASE_URL + path, params=params, timeout=self.timeout)
-                response.raise_for_status()
-                payload = response.json()
-                if isinstance(payload, dict) and payload.get("code") not in (None, 0, "0"):
-                    raise RuntimeError(f"MEXC API returned code {payload.get('code')}")
-                return payload
-            except (requests.RequestException, ValueError, RuntimeError) as exc:
-                last_error = exc
+                resp = self._session.get(self.base_url + path, params=params, timeout=self.timeout)
+            except (requests.Timeout, requests.ConnectionError) as exc:
+                last = exc
+                self._breaker.record(False)
                 if attempt < self.max_retries:
-                    time.sleep(self.backoff * (2 ** attempt))
-        detail = f" ({type(last_error).__name__}: {last_error})" if last_error else ""
-        raise RuntimeError(f"MEXC public request failed: {path}{detail}") from last_error
+                    time.sleep(self._sleep_s(attempt, None))
+                continue
 
-    def fetch_tickers(self) -> Dict[str, Any]:
-        """Return normalized USDT spot ticker records compatible with universe.py."""
-        rows = self._get("/api/v3/ticker/24hr")
-        if not isinstance(rows, list):
-            raise RuntimeError("Unexpected MEXC ticker response (expected a list)")
-        out: Dict[str, Any] = {}
+            status = resp.status_code
+            if status == 200:
+                try:
+                    payload = resp.json()
+                except ValueError as exc:
+                    last = exc
+                    self._breaker.record(False)
+                    if attempt < self.max_retries:
+                        time.sleep(self._sleep_s(attempt, None))
+                    continue
+                if isinstance(payload, dict) and payload.get("code") not in (None, 0, "0", 200, "200"):
+                    self._breaker.record(False)
+                    raise MEXCError(
+                        f"{path}: API code={payload.get('code')} msg={payload.get('msg')}",
+                        status=status, retryable=False,
+                    )
+                self._breaker.record(True)
+                return payload
+
+            retryable = status == 429 or 500 <= status < 600
+            self._breaker.record(False)
+            last = MEXCError(f"{path}: HTTP {status}", status=status, retryable=retryable)
+            if status == 418:
+                raise MEXCError(f"{path}: HTTP 418 (IP banned by MEXC) — stop scanning",
+                                status=status, retryable=False)
+            if not retryable or attempt >= self.max_retries:
+                raise last
+            time.sleep(self._sleep_s(attempt, resp.headers.get("Retry-After")))
+
+        raise MEXCError(f"{path}: request failed ({type(last).__name__}: {last})", retryable=True) from last
+
+    def _sleep_s(self, attempt: int, retry_after: str | None) -> float:
+        if retry_after:
+            ra = _f(retry_after)
+            if ra is not None and ra >= 0:
+                return min(60.0, ra)
+        return self.backoff * (2 ** attempt) * (1.0 + random.random() * 0.3)
+
+    # ---------------- metadata ----------------
+
+    def exchange_info(self) -> dict[str, SymbolInfo]:
+        payload = self._request("/api/v3/exchangeInfo", None)
+        rows = payload.get("symbols", []) if isinstance(payload, dict) else []
+        out: dict[str, SymbolInfo] = {}
         for row in rows:
-            raw_symbol = str(row.get("symbol", ""))
-            if not raw_symbol.endswith("USDT") or len(raw_symbol) <= 4:
+            if not isinstance(row, dict):
                 continue
-            symbol = raw_symbol[:-4] + "/USDT"
-            try:
-                out[symbol] = {
-                    **row, "symbol": symbol, "active": True,
-                    "last": float(row.get("lastPrice", 0) or 0),
-                    "bid": float(row.get("bidPrice", 0) or 0),
-                    "ask": float(row.get("askPrice", 0) or 0),
-                    "quoteVolume": float(row.get("quoteVolume", 0) or 0),
-                    # MEXC's REST priceChangePercent is a ratio (e.g. 0.004 = 0.4%).
-                    "priceChangePercent": float(row.get("priceChangePercent", 0) or 0) * 100.0,
-                }
-            except (TypeError, ValueError):
+            raw = str(row.get("symbol", "")).upper()
+            base = str(row.get("baseAsset", "")).upper()
+            quote = str(row.get("quoteAsset", "")).upper()
+            if not raw or not base or not quote:
                 continue
+            status = str(row.get("status", "")).upper()
+            enabled = status in _ENABLED_STATUS
+            spot = row.get("isSpotTradingAllowed", True)
+            perms = row.get("permissions")
+            if isinstance(perms, list) and perms and "SPOT" not in perms:
+                spot = False
+            tick = step = min_notional = None
+            for flt in row.get("filters", []) or []:
+                if not isinstance(flt, dict):
+                    continue
+                ft = str(flt.get("filterType", "")).upper()
+                if ft == "PRICE_FILTER":
+                    tick = _f(flt.get("tickSize"))
+                elif ft == "LOT_SIZE":
+                    step = _f(flt.get("stepSize"))
+                elif ft in ("MIN_NOTIONAL", "NOTIONAL"):
+                    min_notional = _f(flt.get("minNotional"))
+            tick = tick or _f(row.get("tickSize")) or 0.0
+            step = step or _f(row.get("stepSize")) or 0.0
+            min_notional = min_notional or _f(row.get("minNotional")) or 0.0
+            out[f"{base}/{quote}"] = SymbolInfo(
+                symbol=f"{base}/{quote}", raw_symbol=raw, base=base, quote=quote,
+                enabled=enabled, spot_allowed=bool(spot),
+                tick_size=tick, step_size=step, min_notional=min_notional,
+            )
+        if not out:
+            raise MEXCError("exchangeInfo returned no symbols", retryable=False)
         return out
 
-    def fetch_closed_ohlcv(self, symbol: str, timeframe: str, limit: int) -> pd.DataFrame:
-        """Fetch candles and exclude any candle whose close time is not in the past."""
-        if timeframe not in TIMEFRAME_MS:
-            raise ValueError(f"Unsupported timeframe: {timeframe}")
-        raw_symbol = symbol.replace("/", "").upper()
-        rows = self._get("/api/v3/klines", {"symbol": raw_symbol, "interval": MEXC_INTERVAL[timeframe], "limit": min(1000, int(limit) + 2)})
-        if not isinstance(rows, list) or not rows:
-            return pd.DataFrame(columns=["timestamp", "open", "high", "low", "close", "volume"])
-        now_ms = int(time.time() * 1000)
-        parsed = []
+    def tickers(self) -> dict[str, dict[str, Any]]:
+        rows = self._request("/api/v3/ticker/24hr", None)
+        if not isinstance(rows, list):
+            raise MEXCError("unexpected ticker payload (expected list)", retryable=False)
+        out: dict[str, dict[str, Any]] = {}
         for row in rows:
-            if not isinstance(row, list) or len(row) < 6:
+            if not isinstance(row, dict):
+                continue
+            raw = str(row.get("symbol", "")).upper()
+            last, opn = _f(row.get("lastPrice")), _f(row.get("openPrice"))
+            bid, ask = _f(row.get("bidPrice")), _f(row.get("askPrice"))
+            qv = _f(row.get("quoteVolume"))
+            # Derive change from unambiguous fields; never trust priceChangePercent scaling.
+            change = ((last / opn) - 1.0) * 100.0 if (last and opn and opn > 0) else None
+            spread = None
+            if bid and ask and bid > 0 and ask > 0 and ask >= bid:
+                spread = (ask - bid) / ((ask + bid) / 2.0) * 100.0
+            out[raw] = {
+                "raw_symbol": raw, "last": last, "open": opn, "bid": bid, "ask": ask,
+                "quote_volume_24h": qv, "change_pct_24h": change, "ticker_spread_pct": spread,
+            }
+        return out
+
+    # ---------------- market data ----------------
+
+    def klines(self, symbol: str, tf: str, limit: int) -> pd.DataFrame:
+        """Closed, validated OHLCV bars on an exact time grid (gaps NOT filled)."""
+        raw_symbol = symbol.replace("/", "").upper()
+        step = tf_ms(tf)
+        n = int(max(1, min(1000, limit)))
+        rows = self._request("/api/v3/klines", {
+            "symbol": raw_symbol, "interval": mexc_interval(tf), "limit": n,
+        })
+        empty = pd.DataFrame(columns=OHLCV_COLS)
+        if not isinstance(rows, list) or not rows:
+            empty.attrs.update(raw_rows=0, dropped_rows=0, unclosed_rows=0)
+            return empty
+
+        now = self.now_ms()
+        recs: list[list[float]] = []
+        dropped = unclosed = 0
+        for row in rows:
+            if not isinstance(row, list) or len(row) < 7:
+                dropped += 1
                 continue
             try:
-                open_ms = int(row[0])
-                close_ms = int(row[6]) if len(row) > 6 and row[6] is not None else open_ms + TIMEFRAME_MS[timeframe] - 1
-                if close_ms >= now_ms:
-                    continue
-                vals = [float(row[i]) for i in range(1, 6)]
-                o, h, low, close, volume = vals
-                if min(o, h, low, close) <= 0 or volume < 0 or h < max(o, close, low) or low > min(o, close, h):
-                    continue
-                parsed.append([open_ms, o, h, low, close, volume])
-            except (TypeError, ValueError, OverflowError):
+                o_ms = int(row[0])
+                c_ms = int(row[6]) if row[6] is not None else bar_close_ms(o_ms, tf)
+            except (TypeError, ValueError):
+                dropped += 1
                 continue
-        df = pd.DataFrame(parsed, columns=["timestamp", "open", "high", "low", "close", "volume"])
-        if df.empty:
-            return df
-        df["timestamp"] = pd.to_datetime(df["timestamp"], unit="ms", utc=True)
-        df = df.drop_duplicates("timestamp").sort_values("timestamp").reset_index(drop=True)
-        return df.tail(int(limit)).reset_index(drop=True)
+            if o_ms % step != 0:
+                dropped += 1
+                continue
+            # Closed only when the full interval has elapsed on SERVER time.
+            if now < o_ms + step:
+                unclosed += 1
+                continue
+            vals = [_f(row[i]) for i in range(1, 6)]
+            qv = _f(row[7]) if len(row) > 7 else None
+            if any(v is None for v in vals):
+                dropped += 1
+                continue
+            o, h, l, c, v = vals  # type: ignore[misc]
+            if min(o, h, l, c) <= 0 or v < 0 or h < l or h < max(o, c) or l > min(o, c):
+                dropped += 1
+                continue
+            if qv is None or qv < 0:
+                qv = v * (h + l + c) / 3.0  # documented fallback, flagged below
+            recs.append([float(o_ms), o, h, l, c, v, float(qv), float(c_ms)])
 
-    def fetch_order_book_metrics(self, symbol: str, limit: int | None = None, notional_usd: float | None = None) -> Dict[str, float]:
-        cfg = self.settings.get("exchange", {})
-        limit = max(5, min(100, int(limit or cfg.get("orderbook_depth_limit", 50))))
-        notional = max(1.0, float(notional_usd or cfg.get("orderbook_notional_usd", 1000.0)))
-        ob = self._get("/api/v3/depth", {"symbol": symbol.replace("/", "").upper(), "limit": limit})
-        bids = ob.get("bids", []) if isinstance(ob, dict) else []
-        asks = ob.get("asks", []) if isinstance(ob, dict) else []
-        if not bids or not asks:
-            raise RuntimeError("Order book is empty")
-        bids = sorted([[float(p), float(q)] for p, q, *_ in bids if float(p) > 0 and float(q) > 0], reverse=True)
-        asks = sorted([[float(p), float(q)] for p, q, *_ in asks if float(p) > 0 and float(q) > 0])
-        if not bids or not asks:
-            raise RuntimeError("Order book has no valid levels")
-        bid, ask = bids[0][0], asks[0][0]
-        if ask < bid:
-            raise RuntimeError("Order book is crossed")
-        mid = (bid + ask) / 2
-        bid_depth = sum(p*q for p, q in bids if p >= mid * 0.99)
-        ask_depth = sum(p*q for p, q in asks if p <= mid * 1.01)
-        remaining, base_filled, quote_cost = notional, 0.0, 0.0
-        for price, qty in asks:
-            take = min(remaining, price * qty)
-            quote_cost += take
-            base_filled += take / price
-            remaining -= take
-            if remaining <= 1e-9:
-                break
-        if remaining > 1e-6 or base_filled <= 0:
-            slippage = 999.0
-        else:
-            slippage = max(0.0, ((quote_cost / base_filled / mid) - 1) * 100)
-        total = bid_depth + ask_depth
-        return {
-            "spread_pct": round((ask - bid) / mid * 100, 5),
-            "bid_depth_1pct_usd": round(bid_depth, 2),
-            "ask_depth_1pct_usd": round(ask_depth, 2),
-            "est_slippage_pct": round(slippage, 5),
-            "bid_ask_imbalance": round((bid_depth - ask_depth) / total, 4) if total else 0.0,
-        }
+        df = pd.DataFrame(recs, columns=OHLCV_COLS)
+        if not df.empty:
+            df = (df.drop_duplicates("ts").sort_values("ts").reset_index(drop=True))
+            df["ts"] = df["ts"].astype("int64")
+        df.attrs.update(raw_rows=len(rows), dropped_rows=dropped, unclosed_rows=unclosed)
+        return df
+
+    def depth(self, symbol: str, limit: int | None = None) -> dict[str, Any]:
+        n = int(limit or self.cfg.int("exchange.depth_limit"))
+        payload = self._request("/api/v3/depth", {
+            "symbol": symbol.replace("/", "").upper(), "limit": max(5, min(1000, n)),
+        })
+        if not isinstance(payload, dict):
+            raise MEXCError("unexpected depth payload", retryable=False)
+        payload["_fetched_ms"] = self.now_ms()
+        return payload
+
+    def agg_trades(self, symbol: str, limit: int | None = None) -> pd.DataFrame:
+        """Optional taker-flow data. Returns empty frame if unavailable."""
+        n = int(limit or self.cfg.int("exchange.aggtrades_limit"))
+        try:
+            rows = self._request("/api/v3/aggTrades", {
+                "symbol": symbol.replace("/", "").upper(), "limit": max(50, min(1000, n)),
+            })
+        except MEXCError as exc:
+            log.info("%s: aggTrades unavailable (%s)", symbol, exc)
+            return pd.DataFrame(columns=["ts", "price", "qty", "notional", "buyer_maker"])
+        if not isinstance(rows, list) or not rows:
+            return pd.DataFrame(columns=["ts", "price", "qty", "notional", "buyer_maker"])
+        recs = []
+        for r in rows:
+            if not isinstance(r, dict):
+                continue
+            p, q, t = _f(r.get("p")), _f(r.get("q")), _f(r.get("T"))
+            if p is None or q is None or t is None or p <= 0 or q <= 0:
+                continue
+            recs.append([int(t), p, q, p * q, bool(r.get("m", False))])
+        df = pd.DataFrame(recs, columns=["ts", "price", "qty", "notional", "buyer_maker"])
+        return df.sort_values("ts").reset_index(drop=True) if not df.empty else df
