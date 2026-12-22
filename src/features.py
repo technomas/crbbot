@@ -1,397 +1,253 @@
-"""
-Feature engineering.
-
-All features are calculated from closed candles only.
-"""
-
+"""Feature snapshot. Unknown values are None — never fabricated defaults."""
 from __future__ import annotations
 
-from typing import Any, Dict
+from typing import Any
 
 import numpy as np
 import pandas as pd
 
-
-def ema(series: pd.Series, period: int) -> pd.Series:
-    """Exponential moving average."""
-    return series.ewm(span=period, adjust=False).mean()
-
-
-def true_range(df: pd.DataFrame) -> pd.Series:
-    """True range."""
-    prev_close = df["close"].shift(1)
-    tr1 = df["high"] - df["low"]
-    tr2 = (df["high"] - prev_close).abs()
-    tr3 = (df["low"] - prev_close).abs()
-    return pd.concat([tr1, tr2, tr3], axis=1).max(axis=1)
-
-
-def rsi(series: pd.Series, period: int = 14) -> pd.Series:
-    """Relative Strength Index."""
-    delta = series.diff()
-    gain = delta.clip(lower=0)
-    loss = -delta.clip(upper=0)
-
-    avg_gain = gain.rolling(window=period).mean()
-    avg_loss = loss.rolling(window=period).mean()
-
-    rs = avg_gain / avg_loss.replace(0, np.nan)
-    out = 100 - (100 / (1 + rs))
-    # No losses but positive gains means RSI=100; no gains or losses means neutral 50.
-    out = out.where(~((avg_loss == 0) & (avg_gain > 0)), 100.0)
-    out = out.where(~((avg_gain == 0) & (avg_loss > 0)), 0.0)
-    out = out.where(~((avg_gain == 0) & (avg_loss == 0)), 50.0)
-    return out.fillna(50.0)
-
-
-def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
-    """Add base indicators to a closed OHLCV dataframe."""
-    if df is None or df.empty:
-        return pd.DataFrame()
-
-    df = df.copy()
-
-    for col in ["open", "high", "low", "close", "volume"]:
-        df[col] = pd.to_numeric(df[col], errors="coerce")
-    required = ["open", "high", "low", "close", "volume"]
-    df = df.dropna(subset=required).copy()
-    df = df[(df["open"] > 0) & (df["high"] > 0) & (df["low"] > 0) & (df["close"] > 0) & (df["volume"] >= 0)]
-    df = df[(df["high"] >= df[["open", "low", "close"]].max(axis=1)) & (df["low"] <= df[["open", "high", "close"]].min(axis=1))]
-    df = df.drop_duplicates(subset=["timestamp"]).sort_values("timestamp").reset_index(drop=True)
-
-    df["ema20"] = ema(df["close"], 20)
-    df["ema50"] = ema(df["close"], 50)
-
-    # Volume average should not include the current candle.
-    df["vol_sma20_prev"] = df["volume"].rolling(20).mean().shift(1)
-    df["rvol"] = df["volume"] / df["vol_sma20_prev"]
-
-    tr = true_range(df)
-    df["atr14"] = tr.rolling(14).mean()
-    df["atr_pct"] = df["atr14"] / df["close"] * 100.0
-    df["rsi14"] = rsi(df["close"], 14)
-
-    return df
-
-
-def compute_structure_flags(
-    df: pd.DataFrame,
-    recent: int = 20,
-    prior: int = 40,
-) -> tuple[bool, bool, bool, bool, bool]:
-    """
-    Compute simple structure flags:
-    - higher_low
-    - higher_high
-    - range_contraction
-    - atr_contraction
-    - volume_dry_up
-    """
-    if len(df) < recent + prior:
-        return False, False, False, False, False
-
-    recent_df = df.iloc[-recent:]
-    prior_df = df.iloc[-(recent + prior):-recent]
-
-    recent_low = float(recent_df["low"].min())
-    prior_low = float(prior_df["low"].min())
-    recent_high = float(recent_df["high"].max())
-    prior_high = float(prior_df["high"].max())
-
-    higher_low = recent_low > prior_low * 1.001 if prior_low > 0 else False
-    higher_high = recent_high > prior_high * 1.001 if prior_high > 0 else False
-
-    recent_min_low = float(recent_df["low"].min())
-    prior_min_low = float(prior_df["low"].min())
-
-    range_recent = (
-        ((recent_df["high"].max() - recent_df["low"].min()) / recent_min_low) * 100.0
-        if recent_min_low > 0
-        else 999.0
-    )
-    range_prior = (
-        ((prior_df["high"].max() - prior_df["low"].min()) / prior_min_low) * 100.0
-        if prior_min_low > 0
-        else 999.0
-    )
-
-    range_contraction = range_recent < range_prior * 0.85 if range_prior < 999.0 else False
-
-    tr = true_range(df)
-    atr10 = tr.rolling(10).mean().iloc[-1]
-    atr30 = tr.rolling(30).mean().iloc[-1]
-
-    atr_contraction = (
-        bool(atr10 < atr30 * 0.90)
-        if pd.notna(atr10) and pd.notna(atr30) and atr30 > 0
-        else False
-    )
-
-    vol_recent = recent_df["volume"].mean()
-    vol_prior = prior_df["volume"].mean()
-
-    volume_dry_up = (
-        bool(vol_recent < vol_prior * 0.90)
-        if pd.notna(vol_recent) and pd.notna(vol_prior) and vol_prior > 0
-        else False
-    )
-
-    return (
-        bool(higher_low),
-        bool(higher_high),
-        bool(range_contraction),
-        bool(atr_contraction),
-        bool(volume_dry_up),
-    )
-
-
-def get_recent_levels(
-    df: pd.DataFrame,
-    lookback: int = 120,
-    exclude_last: int = 1,
-) -> tuple[float, float, float]:
-    """
-    Get recent resistance, support, and next resistance.
-
-    The last closed candle is excluded from level calculation to avoid
-    using the same candle that confirms the breakout as the source of the level.
-    """
-    if df is None or df.empty:
-        return np.nan, np.nan, np.nan
-
-    hist = df.iloc[:-exclude_last] if exclude_last > 0 and len(df) > exclude_last else df
-
-    if hist.empty:
-        return np.nan, np.nan, np.nan
-
-    window = hist.iloc[-lookback:] if len(hist) >= lookback else hist
-
-    resistance = float(window["high"].max())
-    support = float(window["low"].min())
-
-    older = hist.iloc[:-lookback] if len(hist) > lookback else pd.DataFrame()
-    next_resistance = np.nan
-
-    if not older.empty:
-        older_window = older.iloc[-lookback:] if len(older) >= lookback else older
-        next_resistance = float(older_window["high"].max())
-
-    # Never invent a resistance level. If no objectively observed higher level exists,
-    # preserve the unknown as NaN; downstream scoring must not award fictitious headroom.
-    if pd.isna(next_resistance) or next_resistance <= resistance:
-        next_resistance = np.nan
-
-    return resistance, support, next_resistance
-
-
-def relative_strength_is_valid(df_coin: pd.DataFrame, df_btc: pd.DataFrame, periods: int = 72) -> bool:
-    """Return True only when there are enough timestamp-aligned closed candles."""
-    if df_coin is None or df_btc is None or df_coin.empty or df_btc.empty:
-        return False
-    if "timestamp" in df_coin.columns and "timestamp" in df_btc.columns:
-        joined = df_coin[["timestamp"]].merge(df_btc[["timestamp"]], on="timestamp", how="inner")
-        return len(joined.drop_duplicates("timestamp")) > periods
-    return len(df_coin) > periods and len(df_btc) > periods
-
-
-def relative_strength(
-    df_coin: pd.DataFrame,
-    df_btc: pd.DataFrame,
-    periods: int = 72,
-) -> float:
-    """Coin return minus BTC return using matching candle timestamps where available."""
-    if df_coin is None or df_btc is None or df_coin.empty or df_btc.empty:
-        return 0.0
-    coin = df_coin[["timestamp", "close"]].copy() if "timestamp" in df_coin else df_coin[["close"]].copy()
-    btc = df_btc[["timestamp", "close"]].copy() if "timestamp" in df_btc else df_btc[["close"]].copy()
-    if "timestamp" in coin.columns and "timestamp" in btc.columns:
-        joined = coin.merge(btc, on="timestamp", how="inner", suffixes=("_coin", "_btc")).dropna()
-        if len(joined) <= periods:
-            return 0.0
-        c0, c1 = float(joined["close_coin"].iloc[-periods-1]), float(joined["close_coin"].iloc[-1])
-        b0, b1 = float(joined["close_btc"].iloc[-periods-1]), float(joined["close_btc"].iloc[-1])
-    else:
-        if len(coin) <= periods or len(btc) <= periods:
-            return 0.0
-        c0, c1 = float(coin["close"].iloc[-periods-1]), float(coin["close"].iloc[-1])
-        b0, b1 = float(btc["close"].iloc[-periods-1]), float(btc["close"].iloc[-1])
-    if min(c0, c1, b0, b1) <= 0:
-        return 0.0
-    return ((c1 / c0 - 1.0) - (b1 / b0 - 1.0)) * 100.0
-
-def build_feature_snapshot(
-    df_1h: pd.DataFrame,
-    df_4h: pd.DataFrame,
-    df_btc_1h: pd.DataFrame,
-    settings: Dict[str, Any],
-) -> Dict[str, Any]:
-    """Build one feature snapshot from closed candles."""
-    strat = settings["strategy"]
-    min_bars = int(strat.get("min_bars", 80))
-
-    if df_1h is None or df_4h is None or df_1h.empty or df_4h.empty:
-        return {"valid": False}
-
-    if len(df_1h) < min_bars or len(df_4h) < 50:
-        return {"valid": False}
-
-    last_1h = df_1h.iloc[-1]
-    last_4h = df_4h.iloc[-1]
-
-    close = float(last_1h["close"])
-    if close <= 0:
-        return {"valid": False}
-
-    resistance, support, next_resistance = get_recent_levels(
-        df_1h,
-        lookback=int(strat.get("resistance_lookback", 120)),
-        exclude_last=1,
-    )
-
-    if pd.isna(resistance) or pd.isna(support):
-        return {"valid": False}
-
-    atr = float(last_1h["atr14"]) if pd.notna(last_1h["atr14"]) else close * 0.01
-    atr_pct = float(last_1h["atr_pct"]) if pd.notna(last_1h["atr_pct"]) else 1.0
-    rvol = float(last_1h["rvol"]) if pd.notna(last_1h["rvol"]) else 0.0
-    rsi_14 = float(last_1h["rsi14"]) if pd.notna(last_1h["rsi14"]) else 50.0
-
-    (
-        higher_low,
-        higher_high,
-        range_contraction,
-        atr_contraction,
-        volume_dry_up,
-    ) = compute_structure_flags(df_1h)
-
-    # Candle close location: 0 means close at the low, 1 means close at the high.
-    last_high = float(last_1h["high"])
-    last_low = float(last_1h["low"])
-    last_range = last_high - last_low
-    close_location = (close - last_low) / last_range if last_range > 0 else 0.5
-
-    # Lightweight absorption proxy, not proof of institutional buying:
-    # compare downside progress in the latest 6 bars with the preceding 12 bars,
-    # and check whether sell-candle volume is elevated while the close holds up.
-    absorption_proxy = False
-    downside_progress_atr = 999.0
-    if len(df_1h) >= 20 and atr > 0:
-        prior_window = df_1h.iloc[-18:-6]
-        recent_window = df_1h.iloc[-6:]
-        prior_low = float(prior_window["low"].min())
-        recent_low = float(recent_window["low"].min())
-        downside_progress_atr = max(0.0, (prior_low - recent_low) / atr)
-        sell_candles = df_1h.iloc[-12:]
-        sell_mask = sell_candles["close"] < sell_candles["open"]
-        sell_vol = float(sell_candles.loc[sell_mask, "volume"].mean()) if sell_mask.any() else 0.0
-        all_vol = float(sell_candles["volume"].mean())
-        absorption_proxy = bool(
-            sell_mask.sum() >= 3 and all_vol > 0 and sell_vol >= all_vol * 0.9
-            and downside_progress_atr <= 0.35 and close_location >= 0.55
-        )
-    no_recent_lower_low = bool(len(df_1h) >= 7 and float(df_1h["low"].iloc[-6:].min()) >= float(df_1h["low"].iloc[-12:-6].min()) * 0.998) if len(df_1h) >= 12 else False
-
-    close_above_ema20 = bool(close > last_1h["ema20"]) if pd.notna(last_1h["ema20"]) else False
-    close_above_ema50 = bool(close > last_1h["ema50"]) if pd.notna(last_1h["ema50"]) else False
-
-    uptrend_1h = (
-        bool(close_above_ema20 and last_1h["ema20"] > last_1h["ema50"])
-        if pd.notna(last_1h["ema20"]) and pd.notna(last_1h["ema50"])
-        else False
-    )
-
-    downtrend_1h = (
-        bool(close < last_1h["ema20"] and last_1h["ema20"] < last_1h["ema50"])
-        if pd.notna(last_1h["ema20"]) and pd.notna(last_1h["ema50"])
-        else False
-    )
-
-    close_4h = float(last_4h["close"])
-
-    close_above_ema20_4h = (
-        bool(close_4h > last_4h["ema20"]) if pd.notna(last_4h["ema20"]) else False
-    )
-    close_above_ema50_4h = (
-        bool(close_4h > last_4h["ema50"]) if pd.notna(last_4h["ema50"]) else False
-    )
-
-    uptrend_4h = (
-        bool(close_above_ema20_4h and last_4h["ema20"] > last_4h["ema50"])
-        if pd.notna(last_4h["ema20"]) and pd.notna(last_4h["ema50"])
-        else False
-    )
-
-    downtrend_4h = (
-        bool(close_4h < last_4h["ema20"] and last_4h["ema20"] < last_4h["ema50"])
-        if pd.notna(last_4h["ema20"]) and pd.notna(last_4h["ema50"])
-        else False
-    )
-
-    distance_from_breakout_pct = (
-        ((close - resistance) / resistance) * 100.0
-        if close > resistance and resistance > 0
-        else 0.0
-    )
-
-    distance_from_breakout_atr = (
-        ((close - resistance) / atr)
-        if close > resistance and atr > 0
-        else 0.0
-    )
-
-    runup_from_support_pct = (
-        ((close - support) / support) * 100.0
-        if support > 0
-        else 0.0
-    )
-
-    headroom_pct = (
-        ((next_resistance - close) / close) * 100.0
-        if next_resistance > close
-        else 0.0
-    )
-
-    low_1h = float(last_1h["low"])
-    candle_range_pct = (
-        ((float(last_1h["high"]) - low_1h) / low_1h) * 100.0
-        if low_1h > 0
-        else 0.0
-    )
-
-    rs_72h = relative_strength(df_1h, df_btc_1h, periods=72)
-
-    return {
-        "valid": True,
+from qscan import indicators as ind
+from qscan import structure as st
+from qscan.config import Config
+
+
+def _f(x: Any) -> float | None:
+    if x is None:
+        return None
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        return None
+    return v if np.isfinite(v) else None
+
+
+def _last(arr: np.ndarray) -> float | None:
+    return _f(arr[-1]) if arr is not None and arr.size else None
+
+
+def _aligned(df_a: pd.DataFrame, df_b: pd.DataFrame) -> pd.DataFrame | None:
+    if df_a is None or df_b is None or df_a.empty or df_b.empty:
+        return None
+    j = df_a[["ts", "close"]].merge(df_b[["ts", "close"]], on="ts",
+                                   how="inner", suffixes=("_a", "_b"))
+    j = j.dropna().sort_values("ts").reset_index(drop=True)
+    return j if not j.empty else None
+
+
+def build_features(df1: pd.DataFrame, df4: pd.DataFrame, btc1: pd.DataFrame | None,
+                   cfg: Config, book: dict | None = None, flow: dict | None = None) -> dict[str, Any]:
+    F = cfg.get
+    o, h, l, c = (df1[k].to_numpy(float) for k in ("open", "high", "low", "close"))
+    v, qv = df1["volume"].to_numpy(float), df1["quote_volume"].to_numpy(float)
+    n = c.size
+    close = float(c[-1])
+
+    atr_n, rsi_n, adx_n = F("features.atr_period"), F("features.rsi_period"), F("features.adx_period")
+    ef, es, et = F("features.ema_fast"), F("features.ema_slow"), F("features.ema_trend")
+    pw = F("features.percentile_window")
+
+    a = ind.atr(h, l, c, atr_n)
+    atr_v = _last(a)
+    r = ind.rsi(c, rsi_n)
+    d = ind.adx(h, l, c, adx_n)
+    e_f, e_s, e_t = ind.ema(c, ef), ind.ema(c, es), ind.ema(c, et)
+    bb = ind.bollinger(c, F("features.bb_period"), F("features.bb_k"))
+    sq = ind.squeeze(c, h, l, F("features.bb_period"), F("features.bb_k"),
+                     F("features.kc_period"), F("features.kc_mult"))
+    er = ind.efficiency_ratio(c, F("features.er_period"))
+    slope, r2 = ind.linreg_slope_r2(c, F("features.slope_window"))
+
+    # --- volume: quote-denominated, robust baseline, current bar excluded ---
+    rw = F("features.rvol_window")
+    base_med = ind.median_prev(qv, rw)
+    rvol = (qv[-1] / base_med) if (base_med and base_med > 0) else None
+    rvol_series = np.full(n, np.nan)
+    if n > rw:
+        med = pd.Series(qv).rolling(rw, min_periods=rw).median().shift(1).to_numpy()
+        with np.errstate(divide="ignore", invalid="ignore"):
+            rvol_series = np.where(med > 0, qv / med, np.nan)
+    rvol_z = ind.zscore(rvol_series, pw)
+
+    # --- location / anatomy of the signal bar ---
+    rng = float(h[-1] - l[-1])
+    clv = ((close - l[-1]) - (h[-1] - close)) / rng if rng > 0 else None
+    close_loc = (close - l[-1]) / rng if rng > 0 else None
+    body_ratio = abs(close - float(o[-1])) / rng if rng > 0 else None
+    upper_wick = (h[-1] - max(close, float(o[-1]))) / rng if rng > 0 else None
+
+    # --- point-in-time structure ---
+    k = F("features.pivot_k")
+    lb = min(F("features.level_lookback"), n)
+    piv_all = st.find_pivots(h[-lb:], l[-lb:], k)
+    piv = [st.Pivot(p.idx + (n - lb), p.price, p.kind, p.confirmed_idx + (n - lb))
+           for p in piv_all]
+    piv = st.confirmed(piv, n - 1)
+    struct = st.structure_state(piv, close)
+
+    atr_ref = atr_v if atr_v else close * 0.01  # ONLY for level clustering tolerance
+    hi_lv = st.cluster_levels(piv, atr_ref, F("features.level_tol_atr"), "H", n)
+    lo_lv = st.cluster_levels(piv, atr_ref, F("features.level_tol_atr"), "L", n)
+    res = st.pick_resistance(hi_lv, close)
+    sup = st.pick_support(lo_lv, close)
+    nxt = st.next_resistance(hi_lv, res.price) if res else st.next_resistance(hi_lv, close)
+
+    # --- volume profile / value area ---
+    plb = min(F("features.profile_lookback"), n)
+    prof = ind.volume_profile(h[-plb:], l[-plb:], qv[-plb:],
+                              F("features.profile_bins"), F("features.value_area_pct"))
+
+    # --- anchored VWAP from the last confirmed swing low ---
+    avwap_v = avwap_sd = None
+    sl_idx = struct["swing_low_idx"]
+    if sl_idx is not None and 0 <= sl_idx < n - 1:
+        av = ind.anchored_vwap(h, l, c, qv, int(sl_idx))
+        if av is not None:
+            avwap_v, avwap_sd = _last(av["vwap"]), _last(av["sd"])
+
+    vwap20 = _last(ind.rolling_vwap(h, l, c, qv, 20))
+
+    # --- Wyckoff effort vs result (real absorption, not a tautology) ---
+    aw = F("features.absorption_window")
+    absorption = None
+    effort_pct = result_atr = None
+    if n > aw + 2 and atr_v and atr_v > 0:
+        seg_q = qv[-aw:]
+        effort_pct = ind.percentile_rank(
+            pd.Series(qv).rolling(aw, min_periods=aw).sum().to_numpy(), pw)
+        result_atr = abs(close - float(c[-aw - 1])) / atr_v
+        if effort_pct is not None and clv is not None:
+            e = effort_pct / 100.0
+            r_norm = float(np.clip(result_atr / 1.5, 0.0, 1.0))
+            absorption = float(np.clip(e * (1.0 - r_norm) * max(0.0, (clv + 1.0) / 2.0), 0.0, 1.0))
+
+    # --- liquidity sweep below structural support ---
+    sweep = None
+    if sup is not None and atr_v:
+        sweep = st.detect_sweep(h, l, c, sup.price, atr_v, F("features.sweep_lookback"), rvol_series)
+
+    # --- volatility contraction, equal-length windows (no length bias) ---
+    contraction = None
+    if n >= 40:
+        r_now = (h[-20:].max() - l[-20:].min()) / max(l[-20:].min(), 1e-12)
+        r_prev = (h[-40:-20].max() - l[-40:-20].min()) / max(l[-40:-20].min(), 1e-12)
+        contraction = float(r_now / r_prev) if r_prev > 0 else None
+
+    depths = st.pullback_depths(piv)
+    vcp_ratio = (depths[-1] / depths[-2]) if len(depths) >= 2 and depths[-2] > 0 else None
+
+    # --- relative strength vs BTC (log, timestamp-aligned, None on failure) ---
+    rs = rs_resid = beta = None
+    rs_valid = False
+    j = _aligned(df1, btc1) if btc1 is not None else None
+    rsw = F("features.rs_window")
+    if j is not None and len(j) > rsw and int(j["ts"].iloc[-1]) == int(df1["ts"].iloc[-1]):
+        ca = j["close_a"].to_numpy(float)
+        cb = j["close_b"].to_numpy(float)
+        if ca[-1] > 0 and ca[-rsw - 1] > 0 and cb[-1] > 0 and cb[-rsw - 1] > 0:
+            rs = float((np.log(ca[-1] / ca[-rsw - 1]) - np.log(cb[-1] / cb[-rsw - 1])) * 100.0)
+            rs_valid = True
+        bw = F("features.beta_window")
+        if len(j) > bw + 1:
+            ra = np.diff(np.log(ca[-(bw + 1):]))
+            rb = np.diff(np.log(cb[-(bw + 1):]))
+            beta, alpha = ind.beta_alpha(ra, rb)
+            if np.isfinite(beta) and np.isfinite(alpha):
+                rs_resid = float(alpha * rsw * 100.0)
+
+    # --- 4h context (closed bars only) ---
+    c4 = df4["close"].to_numpy(float)
+    h4, l4 = df4["high"].to_numpy(float), df4["low"].to_numpy(float)
+    e4f, e4s = ind.ema(c4, ef), ind.ema(c4, es)
+    d4 = ind.adx(h4, l4, c4, adx_n)
+    atr4 = _last(ind.atr(h4, l4, c4, atr_n))
+
+    # --- extension measured from STRUCTURE, not the absolute window low ---
+    ext_atr = ext_pct = None
+    ref_low = struct["swing_low"] or (sup.price if sup else None)
+    if ref_low and ref_low > 0:
+        ext_pct = (close - ref_low) / ref_low * 100.0
+        if atr_v and atr_v > 0:
+            ext_atr = (close - ref_low) / atr_v
+    dist_res_atr = ((res.price - close) / atr_v) if (res and atr_v and atr_v > 0) else None
+    dist_ema_atr = ((close - e_f[-1]) / atr_v) if (atr_v and atr_v > 0 and np.isfinite(e_f[-1])) else None
+
+    feat: dict[str, Any] = {
         "close": close,
-        "resistance": resistance,
-        "support": support,
-        "next_resistance": next_resistance,
-        "atr": atr,
-        "atr_pct": atr_pct,
-        "rvol": rvol,
-        "rsi14": rsi_14,
-        "higher_low": higher_low,
-        "higher_high": higher_high,
-        "range_contraction": range_contraction,
-        "atr_contraction": atr_contraction,
-        "volume_dry_up": volume_dry_up,
-        "close_above_ema20": close_above_ema20,
-        "close_above_ema50": close_above_ema50,
-        "uptrend_1h": uptrend_1h,
-        "downtrend_1h": downtrend_1h,
-        "close_above_ema20_4h": close_above_ema20_4h,
-        "close_above_ema50_4h": close_above_ema50_4h,
-        "uptrend_4h": uptrend_4h,
-        "downtrend_4h": downtrend_4h,
-        "distance_from_breakout_pct": distance_from_breakout_pct,
-        "distance_from_breakout_atr": distance_from_breakout_atr,
-        "runup_from_support_pct": runup_from_support_pct,
-        "headroom_pct": headroom_pct,
-        "candle_range_pct": candle_range_pct,
-        "close_location": float(close_location),
-        "downside_progress_atr": float(downside_progress_atr),
-        "absorption_proxy": bool(absorption_proxy),
-        "no_recent_lower_low": bool(no_recent_lower_low),
-        "relative_strength_72h": rs_72h,
-        "relative_strength_valid": relative_strength_is_valid(df_1h, df_btc_1h, periods=72),
+        "last_ts": int(df1["ts"].iloc[-1]),
+        "n_bars_1h": n,
+        "n_bars_4h": int(len(df4)),
+        "quote_volume_bar_usd": _f(qv[-1]),
+        "atr": atr_v,
+        "atr_pct": (atr_v / close * 100.0) if atr_v else None,
+        "atr_pct_percentile": ind.percentile_rank(a / c * 100.0, pw) if atr_v else None,
+        "rsi": _last(r),
+        "rsi_slope3": (_f(r[-1] - r[-4]) if r.size >= 4 and np.isfinite(r[-4]) else None),
+        "adx": _last(d["adx"]),
+        "di_spread": (_f(d["plus_di"][-1] - d["minus_di"][-1])
+                      if np.isfinite(d["plus_di"][-1]) and np.isfinite(d["minus_di"][-1]) else None),
+        "ema_fast": _last(e_f), "ema_slow": _last(e_s), "ema_trend": _last(e_t),
+        "above_ema_fast": bool(close > e_f[-1]) if np.isfinite(e_f[-1]) else None,
+        "above_ema_slow": bool(close > e_s[-1]) if np.isfinite(e_s[-1]) else None,
+        "above_ema_trend": bool(close > e_t[-1]) if np.isfinite(e_t[-1]) else None,
+        "ema_stack_up": (bool(e_f[-1] > e_s[-1] > e_t[-1])
+                         if np.isfinite(e_f[-1]) and np.isfinite(e_s[-1]) and np.isfinite(e_t[-1]) else None),
+        "bb_width": _last(bb["width"]),
+        "bb_width_percentile": ind.percentile_rank(bb["width"], pw),
+        "squeeze_on": bool(sq["on"]),
+        "squeeze_bars": int(sq["bars"]),
+        "efficiency_ratio": _last(er),
+        "slope_pct_per_bar": _f(slope),
+        "trend_r2": _f(r2),
+        "rvol": _f(rvol),
+        "rvol_z": _f(rvol_z),
+        "rvol_percentile": ind.percentile_rank(rvol_series, pw),
+        "obv_slope": _f(ind.linreg_slope_r2(np.maximum(ind.obv(c, qv)[-30:], 1e-9), 30)[0]),
+        "cmf": _last(ind.cmf(h, l, c, qv, 20)),
+        "mfi": _last(ind.mfi(h, l, c, qv, 14)),
+        "clv": _f(clv),
+        "close_location": _f(close_loc),
+        "body_ratio": _f(body_ratio),
+        "upper_wick_ratio": _f(upper_wick),
+        "range_contraction_ratio": _f(contraction),
+        "vcp_pullback_ratio": _f(vcp_ratio),
+        "pullback_depths": [round(x, 3) for x in depths[-4:]],
+        "structure": struct,
+        "resistance": res.price if res else None,
+        "resistance_touches": res.touches if res else None,
+        "resistance_strength": res.strength if res else None,
+        "support": sup.price if sup else None,
+        "support_touches": sup.touches if sup else None,
+        "next_resistance": nxt.price if nxt else None,
+        "next_resistance_touches": nxt.touches if nxt else None,
+        "headroom_pct": ((nxt.price - close) / close * 100.0) if nxt else None,
+        "dist_to_resistance_atr": _f(dist_res_atr),
+        "extension_from_swing_pct": _f(ext_pct),
+        "extension_from_swing_atr": _f(ext_atr),
+        "dist_above_ema_atr": _f(dist_ema_atr),
+        "poc": prof["poc"] if prof else None,
+        "vah": prof["vah"] if prof else None,
+        "val": prof["val"] if prof else None,
+        "above_value_area": bool(close > prof["vah"]) if prof else None,
+        "inside_value_area": bool(prof["val"] <= close <= prof["vah"]) if prof else None,
+        "avwap_from_swing_low": avwap_v,
+        "avwap_sigma": avwap_sd,
+        "above_avwap": bool(close > avwap_v) if avwap_v else None,
+        "avwap_z": _f((close - avwap_v) / avwap_sd) if (avwap_v and avwap_sd and avwap_sd > 0) else None,
+        "vwap20": vwap20,
+        "absorption_score": _f(absorption),
+        "effort_percentile": _f(effort_pct),
+        "result_atr": _f(result_atr),
+        "sweep": sweep,
+        "rs_vs_btc_pct": _f(rs),
+        "rs_valid": bool(rs_valid),
+        "beta_btc": _f(beta),
+        "residual_alpha_pct": _f(rs_resid),
+        "atr_4h": atr4,
+        "close_4h": _f(c4[-1]),
+        "above_ema_fast_4h": bool(c4[-1] > e4f[-1]) if np.isfinite(e4f[-1]) else None,
+        "ema_stack_up_4h": bool(e4f[-1] > e4s[-1]) if np.isfinite(e4f[-1]) and np.isfinite(e4s[-1]) else None,
+        "adx_4h": _last(d4["adx"]),
+        "book": book,
+        "flow": flow,
     }
+    return feat
