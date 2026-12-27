@@ -1,0 +1,179 @@
+{
+  "exchange": {
+    "base_url": "https://api.mexc.com",
+    "timeout_s": 15.0,
+    "max_retries": 3,
+    "backoff_s": 0.6,
+    "rate_limit_rps": 6.0,
+    "circuit_breaker_failures": 12,
+    "circuit_cooldown_s": 90.0,
+    "server_time_sync": true,
+    "kline_limit": 500,
+    "depth_limit": 100,
+    "aggtrades_limit": 1000
+  },
+  "universe": {
+    "quote_asset": "USDT",
+    "min_quote_volume_24h": 1000000.0,
+    "max_spread_pct": 0.6,
+    "top_n": 80,
+    "min_price": 0.000001,
+    "exclude_leveraged": true,
+    "exclude_bases": [
+      "USDC", "FDUSD", "TUSD", "DAI", "USDP", "USDE", "USD1", "PYUSD", "BUSD",
+      "USTC", "AEUR", "EUR", "EURI", "XUSD", "USDD", "GUSD", "FRAX", "LUSD",
+      "CRVUSD", "USDJ", "USDX", "PAXG", "XAUT", "WBTC", "WETH", "WBNB"
+    ]
+  },
+  "quality": {
+    "min_bars": {"1d": 120, "4h": 180, "1h": 260, "15m": 200, "5m": 200},
+    "max_gap_bars": {"1d": 1, "4h": 2, "1h": 4, "15m": 8, "5m": 16},
+    "max_stale_bars": {"1d": 2, "4h": 2, "1h": 2, "15m": 4, "5m": 6},
+    "max_zero_volume_ratio": 0.10,
+    "min_history_hours": 336,
+    "max_dropped_ratio": 0.05
+  },
+  "micro": {
+    "probe_notional_usd": 1000.0,
+    "book_band_pct": 1.0
+  },
+  "features": {
+    "atr_period": 14,
+    "rsi_period": 14,
+    "adx_period": 14,
+    "ema_fast": 20,
+    "ema_slow": 50,
+    "ema_trend": 200,
+    "bb_period": 20,
+    "bb_k": 2.0,
+    "macd_fast": 12,
+    "macd_slow": 26,
+    "macd_signal": 9,
+    "rvol_window": 20,
+    "percentile_window": 180,
+    "pivot_k": 3,
+    "level_tol_atr": 0.35,
+    "level_lookback": 240,
+    "profile_bins": 40,
+    "profile_lookback": 180,
+    "value_area_pct": 0.70,
+    "absorption_window": 12,
+    "sweep_lookback": 6,
+    "contraction_window": 20,
+    "rs_periods": [24, 72, 168],
+    "variance_window": 192
+  },
+  "regime": {
+    "benchmark_symbol": "BTC/USDT",
+    "secondary_symbol": "ETH/USDT",
+    "atr_return_threshold": 1.5,
+    "ema_fast": 50,
+    "ema_slow": 200,
+    "adx_trend_threshold": 18.0
+  },
+  "strategy": {
+    "min_rvol_breakout": 1.5,
+    "min_breakout_close_location": 0.60,
+    "min_breakout_margin_atr": 0.15,
+    "max_breakout_distance_atr": 2.5,
+    "max_runup_from_swing_pct": 35.0,
+    "runup_late_ratio": 0.80,
+    "prebreakout_max_dist_atr": 2.5,
+    "prebreakout_max_dist_pct": 4.0,
+    "near_resistance_atr": 3.0,
+    "pump_rvol": 4.0,
+    "pump_range_pct": 8.0,
+    "pump_runup_pct": 25.0,
+    "range_contraction_ratio": 0.85,
+    "atr_contraction_ratio": 0.90,
+    "volume_dryup_ratio": 0.85,
+    "min_headroom_pct": 6.0,
+    "min_breakout_headroom_pct": 4.0,
+    "max_spread_pct_signal": 0.6,
+    "min_depth_usd": 3000.0,
+    "max_est_slippage_pct": 0.5,
+    "require_live_orderbook_for_buy": true,
+    "require_htf_alignment_for_buy": true,
+    "strong_bear_rs_min": 4.0,
+    "unknown_liquidity_score": 45.0
+  },
+  "scoring": {
+    "base_weights": {
+      "structure": 0.16,
+      "accumulation": 0.12,
+      "volume": 0.13,
+      "relative_strength": 0.12,
+      "liquidity": 0.10,
+      "momentum": 0.10,
+      "breakout_quality": 0.11,
+      "risk_reward": 0.09,
+      "regime": 0.07
+    },
+    "grades": {"A": 82.0, "B": 72.0, "C": 62.0, "watchlist": 48.0},
+    "min_evidence_families_buy": 4,
+    "min_factors_above_50_buy": 4,
+    "score_cap_families_3": 76.0,
+    "score_cap_families_2": 60.0,
+    "penalties": {"timeframe_conflict": 4.0, "overextension": 6.0, "missing_context": 3.0},
+    "regime_profiles": {
+      "STRONG_BULL": {
+        "min_buy_score_add": 0.0, "min_rr_net_add": 0.0, "require_rs_above": -100.0,
+        "weight_multipliers": {"structure": 0.90, "accumulation": 0.80, "volume": 1.00, "relative_strength": 0.90, "liquidity": 1.00, "momentum": 1.00, "breakout_quality": 1.20, "risk_reward": 1.00, "regime": 1.00}
+      },
+      "BULL": {
+        "min_buy_score_add": 0.0, "min_rr_net_add": 0.0, "require_rs_above": -100.0,
+        "weight_multipliers": {"structure": 1.00, "accumulation": 0.95, "volume": 1.00, "relative_strength": 0.95, "liquidity": 1.00, "momentum": 1.00, "breakout_quality": 1.10, "risk_reward": 1.00, "regime": 1.00}
+      },
+      "SIDEWAYS": {
+        "min_buy_score_add": 2.0, "min_rr_net_add": 0.0, "require_rs_above": -100.0,
+        "weight_multipliers": {"structure": 1.00, "accumulation": 1.25, "volume": 1.00, "relative_strength": 1.00, "liquidity": 1.00, "momentum": 0.90, "breakout_quality": 0.80, "risk_reward": 1.00, "regime": 1.00}
+      },
+      "BEAR": {
+        "min_buy_score_add": 4.0, "min_rr_net_add": 0.25, "require_rs_above": 0.0,
+        "weight_multipliers": {"structure": 0.90, "accumulation": 1.15, "volume": 1.00, "relative_strength": 1.30, "liquidity": 1.00, "momentum": 0.90, "breakout_quality": 0.75, "risk_reward": 1.00, "regime": 1.10}
+      },
+      "STRONG_BEAR": {
+        "min_buy_score_add": 6.0, "min_rr_net_add": 0.50, "require_rs_above": 4.0,
+        "weight_multipliers": {"structure": 0.80, "accumulation": 1.00, "volume": 1.00, "relative_strength": 1.50, "liquidity": 1.10, "momentum": 0.80, "breakout_quality": 0.60, "risk_reward": 1.00, "regime": 1.30}
+      },
+      "UNKNOWN": {
+        "min_buy_score_add": 999.0, "min_rr_net_add": 0.0, "require_rs_above": -100.0,
+        "weight_multipliers": {"structure": 1.00, "accumulation": 1.00, "volume": 1.00, "relative_strength": 1.00, "liquidity": 1.00, "momentum": 1.00, "breakout_quality": 1.00, "risk_reward": 1.00, "regime": 1.00}
+      }
+    }
+  },
+  "risk": {
+    "fee_pct": 0.10,
+    "slippage_pct": 0.15,
+    "stop_atr_min": 0.60,
+    "stop_atr_max": 2.50,
+    "stop_structure_buffer_atr": 0.25,
+    "tp1_r_multiple": 2.00,
+    "tp2_r_multiple": 3.00,
+    "tp3_r_multiple": 5.00,
+    "min_rr_net_buy": 1.50,
+    "min_rr_net_a": 1.80,
+    "backtest_horizon_hours": 168
+  },
+  "timeframes": {
+    "context": "1d",
+    "setup": "4h",
+    "trigger": "1h",
+    "timing": "15m",
+    "entry": "5m"
+  },
+  "state": {
+    "db_path": "data/scanner.db",
+    "buy_cooldown_hours": 24,
+    "watch_cooldown_hours": 6,
+    "outcome_horizons_hours": [24, 72, 168]
+  },
+  "runtime": {
+    "allow_send": true,
+    "max_signals_per_run": 5,
+    "max_watchlist_per_run": 3,
+    "send_watchlist": true,
+    "log_file": "data/decisions.jsonl",
+    "log_level": "INFO"
+  }
+}

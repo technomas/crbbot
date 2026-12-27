@@ -1,0 +1,17 @@
+.env
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+*.py[cod]
+data/scanner.db
+data/scanner.db-wal
+data/scanner.db-shm
+data/*.tmp
+data/*.log
+data/decisions.jsonl
+data/history/
+data/sent_signals.json
+.audit_legacy/
+
+backup/
