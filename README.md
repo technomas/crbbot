@@ -1,78 +1,132 @@
-# MEXC Spot Explosion / Transition Scanner — Repaired Build
+# MEXC Spot Explosion Scanner — Quantitative Rebuild (v3)
 
-Read-only scanner for **MEXC Spot USDT pairs**. It sends informational Telegram alerts only; it does not place orders and has no exchange API keys. The system attempts to find three distinct stages: potential base/accumulation, early reversal, and confirmed breakout.
+نظام تحليل كمي **للقراءة فقط** لسوق MEXC Spot (أزواج USDT). يبحث عن إعدادات مبكرة محتملة (تجميع، انعكاس، قبل اختراق) واختراقات مؤكدة، ثم يرسل تنبيهات Telegram. **لا ينفذ أي أوامر ولا يحتاج مفاتيح MEXC.**
 
-## Important limits
+> **تنبيه:** `Signal Score` هو ترتيب متعدد العوامل وليس احتمال ربح. لا يوجد تحويل للنتيجة إلى Win Probability. راجع [حدود الاستراتيجية](docs/STRATEGY_AR.md#8-حدود-الاستراتيجية-الصريحة).
+>
+> **نتيجة الاختبار التاريخي الحالية غير ناجحة:** 18 صفقة، Win Rate 16.67%، Profit Factor 0.41، Expectancy -2.36%، وصفقة واحدة فقط في OOS. لذلك يبقى `runtime.allow_send=false` ولا يُنصح بتفعيل الإرسال قبل تحسين الاستراتيجية والتحقق منها على Holdout جديد. التفاصيل في [تقرير الاختبار](docs/TESTING_REPORT_AR.md).
 
-- `Signal score 0–100` is a heuristic ranking, **not a probability of profit**.
-- “Accumulation” means a technical pattern consistent with a base; it does not prove institutional buying.
-- No strategy backtest or statistical validation has been performed. A working program is not proof of signal quality or profitability.
-- The project only calls public MEXC REST market-data endpoints (`ticker/24hr`, `klines`, `depth`). It never sends exchange orders.
-- Default mode is **dry run**. Candidate messages are printed to logs, not sent to Telegram, until you explicitly enable sending.
+## ما الجديد؟
 
-## Install (Windows / Linux)
+- نظام جديد في `scanner/`، مع الاحتفاظ بـ `src/` القديم كخط أساس للمقارنة فقط.
+- 5 أطر زمنية: `1D`, `4H`, `1H`, `15M` (إلزامي للشراء) و`5M` (اختياري).
+- مؤشرات دقيقة: Wilder RSI/ATR/ADX، EMA بـ SMA seed، RVOL بـ Quote Volume، CMF، OBV، MACD، Bollinger، VWAP.
+- بنية سوق Point-in-Time: Pivots مؤكدة، HH/HL، BOS، CHoCH، Levels، Zones، Sweeps، Volume Profile.
+- Market Regime بخمس حالات، ويؤثر في الأوزان والحدود والبوابات.
+- Score من 9 عوامل في 6 عائلات أدلة مستقلة، مع Caps ومنع تضخيم الأدلة المترابطة.
+- Grades: `A`, `B`, `C`, `WATCHLIST`, `NO_TRADE`؛ Actions: `BUY`, `WATCHLIST`, `NO_TRADE`.
+- Risk Plan مع Net RR بعد الرسوم والانزلاق.
+- حالة SQLite (`signals`, `outcomes`, `scan_runs`) ومنع تكرار بفترة Cooldown.
+- Backtest تاريخي حقيقي من MEXC + Walk-Forward + Out-of-Sample + Monte Carlo + اختبارات حساسية/إزالة عوامل.
+- GitHub Actions: فحص كل ساعة + CI + حماية الأسرار.
+- تم حذف `delete-files.yml` و`unzip.yml` الخطرين.
 
-Use Python 3.10–3.12 (recommended 3.11). Open a terminal in the project directory:
+## التقارير
+
+- [Deliverable 1 — تقرير التدقيق](docs/AUDIT_REPORT_AR.md)
+- [Deliverable 2 — البنية الجديدة](docs/ARCHITECTURE_AR.md)
+- [Deliverable 3 — الاستراتيجية الجديدة](docs/STRATEGY_AR.md)
+- [Deliverable 5 — تقرير الاختبار والأداء](docs/TESTING_REPORT_AR.md)
+
+## التثبيت
+
+Python 3.10–3.12 (تم التحقق محليًا على 3.10.22 و3.12.3، وCI يغطي 3.10/3.11/3.12).
 
 ```bash
-python -m venv .venv
+python3 -m venv .venv
+source .venv/bin/activate        # Windows: .venv\Scripts\Activate.ps1
+python -m pip install -r requirements-dev.txt
+python -m compileall -q scanner src tests tools
+ruff check scanner tests tools
+pytest -q
 ```
 
-Windows PowerShell:
-```powershell
-.\.venv\Scripts\Activate.ps1
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
-python -m compileall -q src tests
-python -m pytest -q
-python -m src.runner
-```
+## التشغيل المحلي (Dry Run)
 
-Linux/macOS:
+الوضع الافتراضي لا يرسل أي رسالة Telegram، حتى لو مررت `--send`، لأن `runtime.allow_send=false` في `config/settings.json`.
+
 ```bash
-source .venv/bin/activate
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt
-python -m pytest -q
-python -m src.runner
+python -m scanner.runner --dry-run --max-symbols 5
+python -m scanner.runner --symbols BTC/USDT,ETH/USDT --dry-run
 ```
 
-The scanner needs internet access to the public MEXC REST API. No MEXC account/key is needed.
+مخرجات التشغيل:
 
-## Read the first run
+- ملخص `[UNIVERSE]`, `[MARKET]`, `[SUMMARY]`، وأسباب الرفض.
+- رسائل Dry-Run كاملة للمرشحين.
+- `data/scanner.db` (SQLite) و`data/decisions.jsonl`.
 
-The run prints counts for ticker universe selection, classified states, candidates, order-book failures, errors, and the most common rejection reasons. This is intentional: a zero-signal run should show where candidates were rejected instead of silently skipping every symbol. Network/API errors are shown with endpoint context, not credentials.
+## تفعيل إرسال Telegram
 
-`python -m src.runner` uses `runtime.dry_run=true` in `config/settings.json`. It prints the complete candidate alert but does not send it.
+1. أنشئ Bot عبر BotFather واحصل على Token، وحدد Chat ID.
+2. أضف `TELEGRAM_BOT_TOKEN` و`TELEGRAM_CHAT_ID` في GitHub Secrets (أو `.env` محلي غير متعقب).
+3. غيّر `runtime.allow_send` إلى `true` في `config/settings.json`.
+4. للتشغيل اليدوي: شغّل Workflow `MEXC Spot Scanner` واختر `confirm_send=true`، أو محليًا:
 
-To send Telegram alerts after reviewing dry-run output:
+```bash
+python -m scanner.runner --send
+```
 
-1. Create a Telegram bot and obtain its token and destination chat ID.
-2. Set environment variables `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` (or create `.env` based on `.env.example`).
-3. Change `runtime.dry_run` to `false` in `config/settings.json`, **or explicitly run** `python -m src.runner --send`.
-4. Never publish `.env` or bot credentials. `.env` is git-ignored.
+**قفلان مستقلان:** `runtime.allow_send=true` في الإعدادات + `--send` (أو `confirm_send=true` يدويًا). التشغيل المجدول يمرر `--send` تلقائيًا، لكنه لا يرسل إذا كان `allow_send=false`.
 
-A successful Telegram HTTP 200 is not sufficient by itself: the sender also checks Telegram's JSON `ok` field. Failed messages are not marked as sent.
-
-## Strategy baseline
-
-- Dynamic USDT spot ticker universe; minimum 24h quote volume is `$500,000`; no maximum volume cap; top 120 eligible pairs are checked.
-- 1h candles define the setup; 4h candles define context; only candles whose close time has passed are used.
-- Early setup and breakout use separate scoring weights.
-- The scanner does not require every early setup to already be in an established uptrend; that would contradict the goal of detecting transition from a downtrend.
-- Missing order-book data is reported and receives a conservative score; it no longer automatically blocks every early candidate. Excessive observed ticker spread remains a rejection gate.
-- Duplicate fingerprint uses symbol + action + latest closed 1h candle, not a floating price that changes every run.
-
-Thresholds are an initial, unvalidated baseline. Do not interpret them as optimized or calibrated. Signal quality should be judged with logged forward outcomes / backtesting, including fees, slippage, maximum adverse excursion, target-hit ordering, and out-of-sample periods.
+رسالة `WATCHLIST` تبدأ بـ `👀 مراقبة فقط — WATCHLIST (ليست إشارة شراء)` وتختلف بوضوح عن `🟢 إشارة شراء مؤكدة — BUY SIGNAL`.
 
 ## GitHub Actions
 
-- `.github/workflows/ci.yml` runs compile and tests on Python 3.10–3.12.
-- `.github/workflows/scanner.yml` supports manual dispatch and an hourly Sunday–Thursday UTC schedule. Scheduled runs only occur from the repository's default branch, and GitHub may delay scheduled workflows.
-- Add `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` as repository Actions secrets before enabling real delivery.
-- The workflow has read-only repository permissions. It does not commit code or change repository files. Cache-based state is best-effort; treat persistent deduplication across independent workflow runs as not guaranteed.
-- Dangerous repository-wipe and user-input shell/unzip workflows from the original archive were removed from this repaired copy.
+- `.github/workflows/scanner.yml`:
+  - يعمل كل ساعة: `cron: "0 * * * *"`.
+  - تشغيل يدوي مع `confirm_send` و`max_symbols`.
+  - `permissions: contents: read` فقط.
+  - يستعيد `data/scanner.db` من Cache ثم يحفظه بعد التشغيل، ويرفع Artifact لمدة 30 يومًا.
+- `.github/workflows/ci.yml`: Compile + Ruff + Pytest على Python 3.10/3.11/3.12.
+- ملاحظة: Cache في GitHub Actions ليس تخزينًا دائمًا مضمونًا 100%؛ إن مُسح الكاش فقد يُرسل تكرار نادر. State History يبقى في Artifact.
 
-## Project test status
+## تشغيل Backtest
 
-The included unit/regression suite checks scoring paths, RSI edge cases, timestamp-aligned relative strength, invalid OHLC rejection, universe percentage parsing, and state persistence. Passing unit tests does not verify live MEXC connectivity or profitability. The first local run is the live API smoke test; inspect the console diagnostics before enabling Telegram.
+```bash
+python tools/fetch_history.py --days 240 --warmup-days 135 --top 16
+python tools/run_backtest.py --history data/history --out reports --oos-days 45 --systems new --workers 2
+python tools/run_backtest.py --history data/history --out reports --oos-days 45 --systems legacy --workers 2
+python tools/run_research.py --history data/history --out reports/research_results.json --symbols 5 --days 45 --workers 2
+python tools/write_test_report.py --results reports/backtest_results.json --research reports/research_results.json --out docs/TESTING_REPORT_AR.md
+```
+
+- `fetch_history.py` ينزّل شموع MEXC الحقيقية إلى `data/history/` (غير متعقبة في Git).
+- `run_backtest.py` يشغّل الاستراتيجية الجديدة والقديمة على نفس البيانات ونفس نموذج التنفيذ والتكاليف.
+- النتائج التفصيلية في `reports/backtest_results.json` وملفات CSV.
+
+## إعدادات مهمة
+
+| Key | Default | المعنى |
+|---|---|---|
+| `universe.top_n` | 80 | عدد الأزواج الأعلى في Quote Volume التي تُفحص |
+| `universe.min_quote_volume_24h` | 1,000,000 | حد السيولة الأدنى |
+| `strategy.min_rvol_breakout` | 1.5 | RVOL المطلوب للاختراق المؤكد |
+| `risk.min_rr_net_buy` | 1.5 | أدنى Net RR بعد التكاليف |
+| `risk.min_rr_net_a` | 1.8 | أدنى Net RR لتصنيف A |
+| `scoring.grades` | A=82, B=72, C=62, W=48 | حدود التصنيف |
+| `runtime.allow_send` | false | القفل الرئيسي للإرسال |
+| `runtime.max_signals_per_run` | 5 | أقصى BUY في الدورة |
+| `state.buy_cooldown_hours` | 24 | منع تكرار BUY لنفس الرمز |
+
+## بنية سريعة
+
+```text
+scanner/      النظام الجديد (exchange, data_quality, indicators, structure, liquidity,
+              features, regime, strategy, risk, scoring, classifier, outcomes, state,
+              telegram, universe, runner, backtest, legacy_adapter)
+tools/        fetch_history, run_backtest, run_research, write_test_report
+src/          النظام القديم — Baseline فقط
+tests/        اختبارات الوحدة والتكامل والـ Causality
+docs/         التقارير العربية
+backup/       نسخة احتياطية من النظام قبل التعديل
+reports/      نتائج Backtest الفعلية
+```
+
+## قيود يجب معرفتها
+
+- الـ Backtest يستخدم Liquidity Proxy من الشموع، وليس Order Book تاريخيًا.
+- Universe قائمة حالية لأعلى الأزواج سيولة؛ يوجد Survivorship Bias جزئي.
+- Stop/TP داخل نفس الشمعة يُحسم بـ Stop-First (متحفظ).
+- `Score` ليس احتمال ربح، ولم تتم معايرته إحصائيًا كـ Probability.
+- النظام لا ينفذ صفقات ولا يقدم نصيحة مالية.

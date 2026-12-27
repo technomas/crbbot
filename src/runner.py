@@ -19,6 +19,7 @@ from src.universe import evaluate_ticker
 def main() -> None:
     parser = argparse.ArgumentParser(description="Read-only MEXC Spot signal scanner")
     parser.add_argument("--send", action="store_true", help="Allow Telegram delivery even if runtime.dry_run is true")
+    parser.add_argument("--max-symbols", type=int, default=0, help="Limit scanned symbols (0 = universe top_n_by_volume)")
     args = parser.parse_args()
     load_env()
     settings = load_settings()
@@ -57,7 +58,10 @@ def main() -> None:
             stats["ticker_evaluation_errors"] += 1
             reject_reasons[f"ticker error: {type(exc).__name__}"] += 1
     pairs.sort(key=lambda p: p.volume_24h_usd, reverse=True)
-    pairs = pairs[:int(universe_cfg.get("top_n_by_volume", 120))]
+    limit = int(universe_cfg.get("top_n_by_volume", 120))
+    if args.max_symbols > 0:
+        limit = min(limit, args.max_symbols)
+    pairs = pairs[:limit]
     stats["symbols_scanned"] = len(pairs)
     print(f"[UNIVERSE] tickers={stats['tickers_received']} qualified={stats['universe_qualified']} selected={len(pairs)} rejected={stats['universe_rejected']}")
 
