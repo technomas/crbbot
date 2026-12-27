@@ -250,22 +250,44 @@ def main(argv: list[str] | None = None) -> int:
 
         buys.sort(key=lambda x: x[0].score.final, reverse=True)
         watchlists.sort(key=lambda x: x[0].score.final, reverse=True)
-        selected_buys = buys[:cfg.integer("runtime.max_signals_per_run")]
-        selected_watch = watchlists[:cfg.integer("runtime.max_watchlist_per_run")] if cfg.boolean("runtime.send_watchlist") else []
-        sent_count = 0
-        buy_sent = watch_sent = 0
         now_ts = client.now_ms / 1000.0
         cooldown_buy = cfg.num("state.buy_cooldown_hours")
         cooldown_watch = cfg.num("state.watch_cooldown_hours")
 
-        for decision, feat in selected_buys:
+        # Skip duplicates before filling the per-run cap, so a symbol still in
+        # cooldown does not waste a slot that a lower-ranked fresh setup can use.
+        selected_buys: list[tuple[Any, dict[str, Any]]] = []
+        max_buys = cfg.integer("runtime.max_signals_per_run")
+        for decision, feat in buys:
+            if len(selected_buys) >= max_buys:
+                break
             if store.is_duplicate(decision.symbol, "BUY", decision.stage.value, now_ts,
                                   buy_cooldown_hours=cooldown_buy, watch_cooldown_hours=cooldown_watch):
                 stats["deduplicated_buy"] += 1
                 print(f"[DEDUP] BUY {decision.symbol} within {cooldown_buy:.0f}h cooldown")
                 continue
+            selected_buys.append((decision, feat))
+
+        selected_watch: list[tuple[Any, dict[str, Any]]] = []
+        if cfg.boolean("runtime.send_watchlist"):
+            max_watch = cfg.integer("runtime.max_watchlist_per_run")
+            for decision, feat in watchlists:
+                if len(selected_watch) >= max_watch:
+                    break
+                if store.is_duplicate(decision.symbol, "WATCHLIST", decision.stage.value, now_ts,
+                                      buy_cooldown_hours=cooldown_buy, watch_cooldown_hours=cooldown_watch):
+                    stats["deduplicated_watchlist"] += 1
+                    print(f"[DEDUP] WATCHLIST {decision.symbol} {decision.stage.value} within {cooldown_watch:.0f}h cooldown")
+                    continue
+                selected_watch.append((decision, feat))
+
+        sent_count = 0
+        buy_sent = watch_sent = 0
+
+        for decision, feat in selected_buys:
             message = format_signal_message(decision, feat, cfg)
-            signal_id = store.record_signal(decision, feat, sent=False, now_ts=now_ts)
+            signal_id = store.record_signal(decision, feat, sent=False, now_ts=now_ts,
+                                            initial_status=None if dry_run else "PENDING")
             if dry_run:
                 print("[DRY-RUN MESSAGE BEGIN]\n" + message + "\n[DRY-RUN MESSAGE END]")
                 stats["dry_run_buy"] += 1
@@ -286,18 +308,17 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"[ERROR] Telegram delivery failed for {decision.symbol}; not marked as sent")
 
         for decision, feat in selected_watch:
-            if store.is_duplicate(decision.symbol, "WATCHLIST", decision.stage.value, now_ts,
-                                  buy_cooldown_hours=cooldown_buy, watch_cooldown_hours=cooldown_watch):
-                stats["deduplicated_watchlist"] += 1
-                continue
             message = format_signal_message(decision, feat, cfg)
-            signal_id = store.record_signal(decision, feat, sent=False, now_ts=now_ts)
+            signal_id = store.record_signal(decision, feat, sent=False, now_ts=now_ts,
+                                            initial_status=None if dry_run else "PENDING")
             if dry_run:
                 print("[DRY-RUN WATCHLIST BEGIN]\n" + message + "\n[DRY-RUN WATCHLIST END]")
                 stats["dry_run_watchlist"] += 1
                 continue
             if not token or not chat_id:
                 store.mark_status(signal_id, "FAILED_NO_CREDENTIALS")
+                stats["telegram_missing_credentials"] += 1
+                print("[ERROR] Telegram credentials missing; no watchlist signal sent.")
                 continue
             if send_telegram(message, token, chat_id):
                 store.mark_sent(signal_id, now_ts=now_ts)
@@ -307,6 +328,7 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 store.mark_status(signal_id, "FAILED_TELEGRAM")
                 stats["telegram_failed"] += 1
+                print(f"[ERROR] Telegram delivery failed for {decision.symbol}; not marked as sent")
 
         if allow_send and not args.no_outcomes:
             try:
@@ -318,26 +340,40 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print("[OUTCOMES] skipped (dry run or disabled)")
 
+        delivery_failures = stats.get("telegram_failed", 0) + stats.get("telegram_missing_credentials", 0)
         summary = {
             "stats": dict(sorted(stats.items())),
             "stages": dict(sorted(states.items())),
             "top_rejections": rejections.most_common(15),
-            "buys_selected": len(selected_buys), "watchlists_selected": len(selected_watch),
-            "sent": sent_count, "errors": errors,
+            "buys_candidates": len(buys), "buys_selected": len(selected_buys),
+            "watchlists_candidates": len(watchlists), "watchlists_selected": len(selected_watch),
+            "sent": sent_count, "errors": errors, "delivery_failures": delivery_failures,
         }
-        store.finish_run(run_id, _now_iso(), stats["universe_selected"], len(buys), len(watchlists), sent_count, errors, summary)
+        store.finish_run(run_id, _now_iso(), stats["symbols_attempted"], len(selected_buys), len(selected_watch),
+                         sent_count, errors, summary)
         print("\n[SUMMARY]")
         for key, value in sorted(stats.items()):
             print(f"  {key}: {value}")
+        print(f"  buys_candidates: {len(buys)}")
+        print(f"  buys_selected: {len(selected_buys)}")
+        print(f"  watchlists_candidates: {len(watchlists)}")
+        print(f"  watchlists_selected: {len(selected_watch)}")
+        print(f"  sent: {sent_count}")
+        print(f"  delivery_failures: {delivery_failures}")
         print("[STAGE COUNTS (setup candidates)]")
         for key, value in sorted(states.items()):
             print(f"  {key}: {value}")
         print("[TOP REJECTION REASONS]")
         for reason, count in rejections.most_common(15):
             print(f"  {count} x {reason}")
-        print(f"[SCANNER] done sent={sent_count} buys={len(buys)} watchlists={len(watchlists)} errors={errors} dry_run={dry_run}")
+        print(f"[SCANNER] done sent={sent_count} buys_candidates={len(buys)} buys_selected={len(selected_buys)} "
+              f"watchlist_candidates={len(watchlists)} watchlist_selected={len(selected_watch)} "
+              f"errors={errors} delivery_failures={delivery_failures} dry_run={dry_run}")
         if dry_run:
             print("[SCANNER] DRY RUN ONLY: no Telegram message was sent. Enable runtime.allow_send=true and pass --send.")
+        if errors > 0 or delivery_failures > 0:
+            print(f"[SCANNER] completed with errors: symbol_errors={errors} delivery_failures={delivery_failures}")
+            return 2
         return 0
     finally:
         store.close()

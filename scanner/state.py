@@ -116,9 +116,10 @@ class StateStore:
     # ---------------- signal persistence ----------------
 
     def record_signal(self, decision: Any, feat: dict[str, Any], *, sent: bool = False,
-                      now_ts: float | None = None) -> int:
+                      now_ts: float | None = None, initial_status: str | None = None) -> int:
         now = time.time() if now_ts is None else float(now_ts)
         plan = decision.plan
+        status = initial_status or ("SENT" if sent else "DRY_RUN")
         cur = self.conn.execute(
             """INSERT INTO signals(symbol, stage, grade, action, score, regime, candle_ts, entry,
                    invalidation, targets, rr_net, reasons, strengths, weaknesses, created_ts,
@@ -135,7 +136,7 @@ class StateStore:
                 json.dumps(decision.reasons, ensure_ascii=False),
                 json.dumps(decision.strengths, ensure_ascii=False),
                 json.dumps(decision.weaknesses, ensure_ascii=False),
-                now, _iso(now), 1 if sent else 0, _iso(now) if sent else None, "SENT" if sent else "DRY_RUN",
+                now, _iso(now), 1 if sent else 0, _iso(now) if sent else None, status,
             ),
         )
         self.conn.commit()
@@ -153,11 +154,28 @@ class StateStore:
         self.conn.execute("UPDATE signals SET status=? WHERE id=?", (status, signal_id))
         self.conn.commit()
 
-    def open_sent_signals(self, limit: int = 200) -> list[dict[str, Any]]:
-        rows = self.conn.execute(
-            "SELECT * FROM signals WHERE sent=1 AND status='SENT' ORDER BY created_ts ASC LIMIT ?",
-            (limit,),
-        ).fetchall()
+    def open_sent_signals(self, limit: int = 200, horizons: list[int] | None = None) -> list[dict[str, Any]]:
+        """Sent signals that still need outcome rows.
+
+        When horizons are given, fully resolved signals are skipped so old rows
+        cannot starve newer signals out of the limited batch.
+        """
+        if horizons:
+            hs = sorted({int(h) for h in horizons})
+            placeholders = ",".join("?" for _ in hs)
+            rows = self.conn.execute(
+                f"""SELECT * FROM signals s
+                    WHERE s.sent=1 AND s.status='SENT'
+                      AND (SELECT COUNT(DISTINCT o.horizon_h) FROM outcomes o
+                           WHERE o.signal_id=s.id AND o.horizon_h IN ({placeholders})) < ?
+                    ORDER BY s.created_ts ASC LIMIT ?""",
+                (*hs, len(hs), limit),
+            ).fetchall()
+        else:
+            rows = self.conn.execute(
+                "SELECT * FROM signals WHERE sent=1 AND status='SENT' ORDER BY created_ts ASC LIMIT ?",
+                (limit,),
+            ).fetchall()
         return [dict(row) for row in rows]
 
     def has_outcome(self, signal_id: int, horizon_h: int) -> bool:

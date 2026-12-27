@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pandas as pd
+import pytest
 
 from scanner.classifier import evaluate_setup
 from scanner.config import load_config
@@ -214,6 +216,74 @@ def test_state_dedup_and_outcomes(tmp_path):
     assert store.is_duplicate("XYZ/USDT", "BUY", decision.stage.value, now + 25 * 3600, buy_cooldown_hours=24) is False
     store.save_outcome(sid, 24, 1, 1.1, "TARGET", 10.0, 12.0, -2.0, True, False)
     assert store.has_outcome(sid, 24) is True
+    store.close()
+
+
+def test_pending_status_and_outcome_queue_skips_resolved(tmp_path):
+    store = StateStore(str(tmp_path / "queue.db"))
+    cfg = load_config()
+    feat = make_feat()
+    decision = evaluate_setup(feat, MarketRegime.BULL, cfg, symbol="XYZ/USDT")
+    now = 1_800_000_000.0
+    old_id = store.record_signal(decision, feat, sent=True, now_ts=now)
+    for horizon in (24, 72, 168):
+        store.save_outcome(old_id, horizon, 1, 1.0, "HORIZON", 0.0, 0.0, 0.0, False, False)
+    pending_id = store.record_signal(decision, feat, sent=False, now_ts=now + 10, initial_status="PENDING")
+    row = store.conn.execute("SELECT status FROM signals WHERE id=?", (pending_id,)).fetchone()
+    assert row["status"] == "PENDING"
+    assert store.open_sent_signals(limit=10, horizons=[24, 72, 168]) == []
+    new_id = store.record_signal(decision, feat, sent=True, now_ts=now + 20)
+    open_ids = [r["id"] for r in store.open_sent_signals(limit=10, horizons=[24, 72, 168])]
+    assert open_ids == [new_id]
+    store.close()
+
+
+def test_outcomes_use_next_open_net_costs_and_gap_fills(tmp_path):
+    from scanner.exchange import OHLCV_COLS
+    from scanner.outcomes import _update_one
+
+    store = StateStore(str(tmp_path / "outcomes.db"))
+    cfg = load_config()
+    feat = make_feat()
+    decision = evaluate_setup(feat, MarketRegime.BULL, cfg, symbol="XYZ/USDT")
+    assert decision.plan is not None
+    plan = decision.plan
+    candle_ts = int(feat["last_ts_1h"])
+    step = 3_600_000
+    sid = store.record_signal(decision, feat, sent=True, now_ts=1_800_000_000.0)
+    signal = dict(store.conn.execute("SELECT * FROM signals WHERE id=?", (sid,)).fetchone())
+
+    rows = []
+    for i in range(24):
+        ts = candle_ts + step * (i + 1)
+        if i == 0:
+            op, hi, lo, cl = plan.entry, plan.entry * 1.01, plan.entry * 0.99, plan.entry
+        elif i == 1:
+            op = plan.invalidation * 0.90
+            hi, lo, cl = op * 1.02, op * 0.98, op
+        else:
+            op = plan.invalidation * 0.95
+            hi = lo = cl = op
+        rows.append([ts, op, hi, lo, cl, 10.0, 10.0, ts + step - 1])
+    frame = pd.DataFrame(rows, columns=OHLCV_COLS)
+
+    class FakeClient:
+        now_ms = candle_ts + 25 * step
+
+        def history(self, *args, **kwargs):
+            return frame
+
+    updated = _update_one(FakeClient(), store, cfg, signal, FakeClient.now_ms)
+    assert updated == 1
+    out = store.conn.execute("SELECT * FROM outcomes WHERE signal_id=? AND horizon_h=24", (sid,)).fetchone()
+    assert out["exit_reason"] == "STOP_GAP"
+    assert out["hit_stop"] == 1
+    assert out["exit_price"] == pytest.approx(plan.invalidation * 0.90)
+    fee = cfg.num("risk.fee_pct") / 100.0
+    slip = cfg.num("risk.slippage_pct") / 100.0
+    fill = plan.entry * (1.0 + slip)
+    expected = ((plan.invalidation * 0.90) * (1.0 - fee - slip) / (fill * (1.0 + fee)) - 1.0) * 100.0
+    assert out["return_pct"] == pytest.approx(expected, rel=1e-9)
     store.close()
 
 
