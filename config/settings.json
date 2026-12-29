@@ -302,7 +302,7 @@
     "allow_send": true, 
     "max_signals_per_run": 5,
     "max_watchlist_per_run": 3,
-    "send_watchlist": false,
+    "send_watchlist": true, 
     "log_file": "data/decisions.jsonl",
     "log_level": "INFO"
   }
