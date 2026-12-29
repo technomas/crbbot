@@ -57,7 +57,9 @@ jobs:
           if [ "$MAX_SYMBOLS" != "0" ]; then
             ARGS+=(--max-symbols "$MAX_SYMBOLS")
           fi
-          if [ "$EVENT_NAME" = "schedule" ] || [ "$CONFIRM_SEND" = "true" ]; then
+          # Scheduled runs are always dry-run. Live delivery requires a manual
+          # workflow_dispatch confirmation AND runtime.allow_send=true.
+          if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$CONFIRM_SEND" = "true" ]; then
             ARGS+=(--send)
           fi
           python -m scanner.runner "${ARGS[@]}"
