@@ -299,7 +299,7 @@
     ]
   },
   "runtime": {
-    "allow_send": false,
+    "allow_send": true, 
     "max_signals_per_run": 5,
     "max_watchlist_per_run": 3,
     "send_watchlist": false,
