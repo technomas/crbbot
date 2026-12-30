@@ -16,45 +16,23 @@
     "quote_asset": "USDT",
     "min_quote_volume_24h": 1000000.0,
     "max_spread_pct": 0.6,
-    "top_n": 80,
+    "top_n": 150,
     "min_price": 1e-06,
     "exclude_leveraged": true,
     "exclude_bases": [
-      "USDC",
-      "FDUSD",
-      "TUSD",
-      "DAI",
-      "USDP",
-      "USDE",
-      "USD1",
-      "PYUSD",
-      "BUSD",
-      "USTC",
-      "AEUR",
-      "EUR",
-      "EURI",
-      "XUSD",
-      "USDD",
-      "GUSD",
-      "FRAX",
-      "LUSD",
-      "CRVUSD",
-      "USDJ",
-      "USDX",
-      "PAXG",
-      "XAUT",
-      "WBTC",
-      "WETH",
-      "WBNB"
+      "USDC", "FDUSD", "TUSD", "DAI", "USDP", "USDE", "USD1", "PYUSD",
+      "BUSD", "USTC", "AEUR", "EUR", "EURI", "XUSD", "USDD", "GUSD",
+      "FRAX", "LUSD", "CRVUSD", "USDJ", "USDX", "PAXG", "XAUT",
+      "WBTC", "WETH", "WBNB"
     ]
   },
   "quality": {
     "min_bars": {
-      "1d": 120,
-      "4h": 180,
-      "1h": 260,
-      "15m": 200,
-      "5m": 200
+      "1d": 3,
+      "4h": 18,
+      "1h": 72,
+      "15m": 120,
+      "5m": 120
     },
     "max_gap_bars": {
       "1d": 1,
@@ -67,15 +45,15 @@
       "1d": 2,
       "4h": 2,
       "1h": 2,
-      "15m": 4,
-      "5m": 6
+      "15m": 2,
+      "5m": 2
     },
     "max_zero_volume_ratio": 0.1,
-    "min_history_hours": 336,
-    "max_dropped_ratio": 0.05
+    "min_history_hours": 72,
+    "max_dropped_ratio": 0.1
   },
   "micro": {
-    "probe_notional_usd": 1000.0,
+    "probe_notional_usd": 450.0,
     "book_band_pct": 1.0
   },
   "features": {
@@ -101,11 +79,7 @@
     "absorption_window": 12,
     "sweep_lookback": 6,
     "contraction_window": 20,
-    "rs_periods": [
-      24,
-      72,
-      168
-    ],
+    "rs_periods": [24, 72, 168],
     "variance_window": 192
   },
   "regime": {
@@ -114,7 +88,7 @@
     "atr_return_threshold": 1.5,
     "ema_fast": 50,
     "ema_slow": 200,
-    "adx_trend_threshold": 18.0
+    "adx_trend_threshold": 20.0
   },
   "strategy": {
     "min_rvol_breakout": 1.5,
@@ -135,7 +109,7 @@
     "min_headroom_pct": 6.0,
     "min_breakout_headroom_pct": 4.0,
     "max_spread_pct_signal": 0.6,
-    "min_depth_usd": 3000.0,
+    "min_depth_usd": 5000.0,
     "max_est_slippage_pct": 0.5,
     "require_live_orderbook_for_buy": true,
     "require_htf_alignment_for_buy": true,
@@ -274,7 +248,7 @@
     "stop_atr_min": 0.6,
     "stop_atr_max": 2.5,
     "stop_structure_buffer_atr": 0.25,
-    "tp1_r_multiple": 2.0,
+    "tp1_r_multiple": 2.5,
     "tp2_r_multiple": 3.0,
     "tp3_r_multiple": 5.0,
     "min_rr_net_buy": 1.5,
@@ -292,17 +266,13 @@
     "db_path": "data/scanner.db",
     "buy_cooldown_hours": 24,
     "watch_cooldown_hours": 6,
-    "outcome_horizons_hours": [
-      24,
-      72,
-      168
-    ]
+    "outcome_horizons_hours": [24, 72, 168]
   },
   "runtime": {
-    "allow_send": true, 
+    "allow_send": true,
     "max_signals_per_run": 5,
-    "max_watchlist_per_run": 3,
-    "send_watchlist": true, 
+    "max_watchlist_per_run": 5,
+    "send_watchlist": true,
     "log_file": "data/decisions.jsonl",
     "log_level": "INFO"
   }
