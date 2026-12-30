@@ -15,7 +15,7 @@
   "universe": {
     "quote_asset": "USDT",
     "min_quote_volume_24h": 1000000.0,
-    "max_spread_pct": 0.6,
+    "max_spread_pct": 0.35,
     "top_n": 150,
     "min_price": 1e-06,
     "exclude_leveraged": true,
@@ -28,11 +28,11 @@
   },
   "quality": {
     "min_bars": {
-      "1d": 3,
-      "4h": 18,
-      "1h": 72,
-      "15m": 120,
-      "5m": 120
+      "1d": 10,
+      "4h": 60,
+      "1h": 240,
+      "15m": 240,
+      "5m": 240
     },
     "max_gap_bars": {
       "1d": 1,
@@ -49,7 +49,7 @@
       "5m": 2
     },
     "max_zero_volume_ratio": 0.1,
-    "min_history_hours": 72,
+    "min_history_hours": 240,
     "max_dropped_ratio": 0.1
   },
   "micro": {
